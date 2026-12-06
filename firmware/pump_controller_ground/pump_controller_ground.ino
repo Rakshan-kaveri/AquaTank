@@ -1,0 +1,914 @@
+/*
+  TANK PUMP SYSTEM — GROUND-FLOOR CONTROLLER (ESP32, regular 30-pin board)
+
+  Job of this board
+    - Receives water-distance readings from the 3rd-floor sensor ESP32 over WiFi
+    - Decides when the pump runs (auto mode, manual commands from the app)
+    - Presses the existing pump starter buttons with two MG90S servos
+      (servo ON presses the green/start button, servo OFF presses the red/stop button)
+    - Serves the REST API that the Android app talks to
+
+  Setup: copy secrets.example.h to secrets.h in this folder and put your WiFi name/password in it.
+
+  Libraries (Arduino IDE -> Tools -> Manage Libraries)
+    - ESP32Servo   by Kevin Harrington
+    - ArduinoJson  by Benoit Blanchon (version 7)
+
+  Board: "ESP32 Dev Module"
+
+  Wiring
+    Servo ON  signal -> GPIO 18        Servo OFF signal -> GPIO 19
+    Servo red wires  -> 5-6V servo supply (NOT the ESP32 pins, see wiring guide)
+    Servo brown wires-> GND (shared with ESP32 GND)
+    Buzzer module (VCC, GND, SIG, NC): VCC -> 5.5V, GND -> GND, SIG -> GPIO 27, NC -> nothing
+                     Set BUZZER_PASSIVE below to match your buzzer:
+                       passive (clicks on plain power): pump ON = rising tune, pump OFF = falling tune, alarm = siren
+                       active  (beeps on plain power):  pump ON = one long beep, pump OFF = two short beeps, alarm = 3 quick beeps
+    Status LED: on-board LED (GPIO 2)
+
+  Safety rules built in
+    - Only one servo is ever powered/moving at a time (press queue, servo detached after each press)
+    - Auto start only after the "start" distance has held for N seconds (sensor glitches ignored)
+    - Auto stop at the "stop" distance (full)
+    - Pump stopped if: the sensor goes silent, max run time reached, or the level does not rise
+    - Manual start near/at full needs confirmation in the app; forced runs are time-limited
+*/
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <ESP32Servo.h>
+#include <time.h>
+#include <initializer_list>
+
+// ======================= WIFI =======================
+// Your WiFi name/password live in secrets.h (not in git). Copy secrets.example.h -> secrets.h and fill it in.
+#include "secrets.h"
+const char *WIFI_SSID = SECRET_WIFI_SSID;
+const char *WIFI_PASS = SECRET_WIFI_PASS;
+const char *HOSTNAME  = "tankpump";        // the sensor board finds this board by this name
+// Tip: reserve a fixed IP for this board in your router (Static DHCP / address reservation),
+// e.g. 192.168.1.200, and put the same address in the sensor board's secrets.h.
+const char *FW_VERSION = "1.2.0";
+
+// ======================= PINS =======================
+const int SERVO_ON_PIN  = 18;   // same pins as your old AquaTank firmware
+const int SERVO_OFF_PIN = 19;
+const int BUZZER_PIN    = 27;
+const int LED_PIN       = 2;
+// true  = passive buzzer: just CLICKS when SIG is held at VCC -> plays real tunes
+// false = active buzzer: BEEPS by itself when SIG is held at VCC -> fixed-pitch beep patterns
+const bool BUZZER_PASSIVE = true;
+const bool BUZZER_ACTIVE_LOW = false;  // active buzzers only: true if it sounds when SIG is LOW
+
+// Declared before any function so Arduino's auto-generated prototypes can see them
+enum SvAction { SV_PRESS_ON, SV_PRESS_OFF, SV_REST_ON, SV_REST_OFF, SV_TEST_OFF };
+enum SvPhase  { PH_IDLE, PH_SETTLE, PH_PRESS, PH_RETURN, PH_GAP };
+struct Note { uint16_t freq; uint16_t ms; };   // buzzer note, freq 0 = silence
+enum PendingSound { SND_NONE, SND_ON, SND_OFF, SND_TICK };
+
+struct Sched { uint16_t minute; uint16_t durMin; bool en; };
+const int MAX_SCHED = 6;
+
+struct Settings {
+  // distances measured by the sensor, in cm from the sensor face
+  float emptyCm;        // sensor -> bottom of empty tank
+  float fullCm;         // full tank reading
+  float startCm;        // auto start when the reading is at or beyond this
+  float stopCm;         // auto stop when the reading is at or below this
+  float nearCm;         // "nearly full" warning band above fullCm
+  uint16_t startConfirmS;  // start condition must hold this long
+  uint16_t stopConfirmS;   // stop condition must hold this long
+  bool  autoEnabled;
+  // safety
+  uint16_t maxRunMin;      // hard limit for one run
+  uint16_t noRiseMin;      // level must rise by noRiseCm within this time
+  float    noRiseCm;
+  uint16_t sensorTimeoutS; // stop if no good reading for this long while running
+  uint16_t overrideMaxMin; // longest forced run allowed from the app
+  // quiet hours (no AUTO start), minutes after midnight
+  bool  quietEnabled;
+  uint16_t quietStart;
+  uint16_t quietEnd;
+  // servos
+  uint8_t restAngle;
+  uint8_t pressOnAngle;
+  uint8_t pressOffAngle;
+  uint16_t pressHoldMs;
+  bool  buzzerEnabled;
+  // daily pump schedules (skipped if the tank is nearly full)
+  uint8_t schedCount;
+  Sched sched[MAX_SCHED];
+};
+
+Settings S;
+
+void defaultSettings() {
+  S.emptyCm = 150;  S.fullCm = 40;  S.startCm = 110;  S.stopCm = 40;  S.nearCm = 10;
+  S.startConfirmS = 30;  S.stopConfirmS = 5;  S.autoEnabled = true;
+  S.maxRunMin = 180;  S.noRiseMin = 20;  S.noRiseCm = 2;  S.sensorTimeoutS = 60;  S.overrideMaxMin = 5;
+  S.quietEnabled = false;  S.quietStart = 22 * 60;  S.quietEnd = 6 * 60;
+  S.restAngle = 120;  S.pressOnAngle = 17;  S.pressOffAngle = 17;  S.pressHoldMs = 800;
+  S.buzzerEnabled = true;
+  S.schedCount = 0;
+  memset(S.sched, 0, sizeof(S.sched));
+}
+
+Preferences prefs;
+WebServer server(80);
+Servo servo;
+
+// ======================= LOG =======================
+struct LogEntry { time_t t; uint32_t up; char msg[72]; };
+const int LOG_SIZE = 40;
+LogEntry logBuf[LOG_SIZE];
+int logHead = 0, logCount = 0;
+
+void addLog(const char *fmt, ...) {
+  LogEntry &e = logBuf[logHead];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(e.msg, sizeof(e.msg), fmt, ap);
+  va_end(ap);
+  time_t now; time(&now);
+  e.t = (now > 1700000000) ? now : 0;
+  e.up = millis() / 1000;
+  logHead = (logHead + 1) % LOG_SIZE;
+  if (logCount < LOG_SIZE) logCount++;
+  Serial.printf("[log] %s\n", e.msg);
+}
+
+// ======================= SENSOR DATA =======================
+float  sensDist = -1;
+String sensState = "none";      // ok / close / noecho / unstable / none
+float  sensSpread = 0;
+int    sensGood = 0;
+int    sensRssi = 0;
+unsigned long sensLastMs = 0;   // last packet of any kind
+unsigned long sensLastOkMs = 0; // last packet with a usable reading
+bool   everHeardSensor = false;
+
+bool sensorFresh() { return everHeardSensor && millis() - sensLastMs < (unsigned long)S.sensorTimeoutS * 1000UL; }
+
+// a reading we trust enough to act on
+bool readingUsable() {
+  if (!sensorFresh() || sensState != "ok") return false;
+  // anything far outside the tank's possible range is a glitch
+  if (sensDist < S.fullCm - 15 || sensDist > S.emptyCm + 25) return false;
+  return true;
+}
+
+// "close" from the sensor means water inside the blind zone = above the full mark
+bool readingSaysOverFull() { return sensorFresh() && sensState == "close"; }
+
+float levelPercent() {
+  if (sensDist < 0) return -1;
+  float p = 100.0 * (S.emptyCm - sensDist) / (S.emptyCm - S.fullCm);
+  return constrain(p, 0, 100);
+}
+
+// ======================= PUMP STATE =======================
+bool pumpOn = false;                 // what we believe the starter is doing
+unsigned long pumpSinceMs = 0;
+String pumpReason = "";
+unsigned long overrideUntilMs = 0;   // forced run end (0 = no forced run)
+unsigned long scheduleUntilMs = 0;   // scheduled run end (0 = not a scheduled run)
+int lastFiredDay[MAX_SCHED];         // day-of-year each schedule last fired
+String alarmMsg = "";
+time_t alarmTime = 0;
+
+unsigned long startCondSinceMs = 0;
+unsigned long stopCondSinceMs = 0;
+float noRiseRefDist = -1;
+float runStartDist = -1;            // reading when the current run began (for rise rate)
+unsigned long noRiseRefMs = 0;
+
+// hand-start detection while we think the pump is off:
+// one reading per minute; a steady climb over HAND_MIN minutes means someone started the pump by hand
+const int HAND_MIN = 10;
+float minuteDist[HAND_MIN + 1];
+int   minuteCount = 0;
+unsigned long lastMinuteMs = 0;
+
+bool overrideActive() { return overrideUntilMs != 0 && (long)(overrideUntilMs - millis()) > 0; }
+
+// ======================= SERVO QUEUE (one servo at a time) =======================
+const int QMAX = 6;
+SvAction q[QMAX];
+int qHead = 0, qLen = 0;
+SvPhase phase = PH_IDLE;
+SvAction current;
+unsigned long phaseUntil = 0;
+int attachedPin = -1;
+
+bool queued(SvAction a) {
+  if (phase != PH_IDLE && current == a) return true;
+  for (int i = 0; i < qLen; i++) if (q[(qHead + i) % QMAX] == a) return true;
+  return false;
+}
+
+bool enqueue(SvAction a) {
+  if (queued(a) || qLen >= QMAX) return false;
+  q[(qHead + qLen) % QMAX] = a;
+  qLen++;
+  return true;
+}
+
+bool servoBusy() { return phase != PH_IDLE || qLen > 0; }
+
+// ---- buzzer: plays a list of notes without blocking ----
+// freq 0 = silence. A passive buzzer plays each frequency; an active buzzer just sounds for any note > 0.
+
+const Note MEL_ON[]    = {{523,130},{0,20},{659,130},{0,20},{784,130},{0,20},{1047,320}};   // C E G C' rising: "tank on"
+const Note MEL_OFF[]   = {{1047,130},{0,20},{784,130},{0,20},{659,130},{0,20},{523,320}};   // falling: "tank off"
+const Note MEL_ALARM[] = {{988,220},{740,220},{988,220},{740,220},{988,220},{740,220}};      // siren
+const Note MEL_TICK[]  = {{2093,40}};
+const Note MEL_BOOT[]  = {{784,90},{0,40},{1047,120}};
+
+const Note BEEP_ON[]    = {{1,700}};                                   // one long beep
+const Note BEEP_OFF[]   = {{1,150},{0,150},{1,150}};                    // two short beeps
+const Note BEEP_ALARM[] = {{1,90},{0,90},{1,90},{0,90},{1,90}};         // three quick beeps
+const Note BEEP_TICK[]  = {{1,40}};
+const Note BEEP_BOOT[]  = {{1,60}};
+
+const Note *melody = nullptr;
+int melodyLen = 0, melodyIdx = 0;
+unsigned long noteUntil = 0;
+
+void buzzerWrite(bool on) { digitalWrite(BUZZER_PIN, (on != BUZZER_ACTIVE_LOW) ? HIGH : LOW); }
+
+void buzzerNote(uint16_t freq) {
+  if (BUZZER_PASSIVE) {
+    if (freq > 0) tone(BUZZER_PIN, freq);
+    else noTone(BUZZER_PIN);
+  } else {
+    buzzerWrite(freq > 0);
+  }
+}
+
+void buzzerSilence() {
+  if (BUZZER_PASSIVE) { noTone(BUZZER_PIN); digitalWrite(BUZZER_PIN, LOW); }
+  else buzzerWrite(false);
+}
+
+void playNotes(const Note *notes, int count) {
+  if (!S.buzzerEnabled) return;
+  melody = notes; melodyLen = count; melodyIdx = 0;
+  buzzerNote(melody[0].freq);
+  noteUntil = millis() + melody[0].ms;
+}
+
+void serviceBuzzer() {
+  if (melody == nullptr || (long)(millis() - noteUntil) < 0) return;
+  melodyIdx++;
+  if (melodyIdx >= melodyLen) { buzzerSilence(); melody = nullptr; return; }
+  buzzerNote(melody[melodyIdx].freq);
+  noteUntil = millis() + melody[melodyIdx].ms;
+}
+
+#define PLAY(m) playNotes(m, sizeof(m) / sizeof(m[0]))
+void soundPumpOn()  { if (BUZZER_PASSIVE) PLAY(MEL_ON);    else PLAY(BEEP_ON); }
+void soundPumpOff() { if (BUZZER_PASSIVE) PLAY(MEL_OFF);   else PLAY(BEEP_OFF); }
+void soundAlarm()   { if (BUZZER_PASSIVE) PLAY(MEL_ALARM); else PLAY(BEEP_ALARM); }
+void soundTick()    { if (BUZZER_PASSIVE) PLAY(MEL_TICK);  else PLAY(BEEP_TICK); }
+void soundBoot()    { if (BUZZER_PASSIVE) PLAY(MEL_BOOT);  else PLAY(BEEP_BOOT); }
+
+// Sounds are played after the servo has let go, so the tone never shares the PWM hardware with a moving servo.
+PendingSound pendingSound = SND_NONE;
+void playPending() {
+  switch (pendingSound) {
+    case SND_ON: soundPumpOn(); break;
+    case SND_OFF: soundPumpOff(); break;
+    case SND_TICK: soundTick(); break;
+    default: break;
+  }
+  pendingSound = SND_NONE;
+}
+
+void attachServo(int pin) {
+  servo.setPeriodHertz(50);
+  servo.attach(pin, 500, 2400);
+  attachedPin = pin;
+}
+
+void detachServo() {
+  if (attachedPin >= 0) { servo.detach(); attachedPin = -1; }
+}
+
+void serviceServo() {
+  unsigned long now = millis();
+  if (phase != PH_IDLE && (long)(now - phaseUntil) < 0) return;
+
+  switch (phase) {
+    case PH_IDLE: {
+      if (qLen == 0) return;
+      if (melody != nullptr) return;            // let the buzzer finish first (servo and tone share PWM hardware)
+      current = q[qHead]; qHead = (qHead + 1) % QMAX; qLen--;
+      bool onServo = (current == SV_PRESS_ON || current == SV_REST_ON);
+      attachServo(onServo ? SERVO_ON_PIN : SERVO_OFF_PIN);
+      servo.write(S.restAngle);                 // start from rest so it doesn't jump
+      phase = PH_SETTLE; phaseUntil = now + 350;
+      break;
+    }
+    case PH_SETTLE: {
+      if (current == SV_REST_ON || current == SV_REST_OFF) {   // just parking
+        phase = PH_RETURN; phaseUntil = now + 300;
+        break;
+      }
+      servo.write(current == SV_PRESS_ON ? S.pressOnAngle : S.pressOffAngle);
+      phase = PH_PRESS; phaseUntil = now + S.pressHoldMs;
+      break;
+    }
+    case PH_PRESS: {
+      servo.write(S.restAngle);
+      if (current == SV_PRESS_ON) {
+        pumpOn = true; pumpSinceMs = now;
+        noRiseRefDist = readingUsable() ? sensDist : -1; noRiseRefMs = now;
+        runStartDist = noRiseRefDist;
+        stopCondSinceMs = 0;
+        addLog("Pump ON (%s)", pumpReason.c_str());
+        pendingSound = SND_ON;
+      } else {
+        if (pumpOn) addLog("Pump OFF (%s), ran %lu min", pumpReason.c_str(), (now - pumpSinceMs) / 60000UL);
+        else addLog("OFF button pressed (%s)", pumpReason.c_str());
+        pendingSound = (pumpReason == "startup safety") ? SND_TICK : SND_OFF;
+        pumpOn = false; overrideUntilMs = 0; scheduleUntilMs = 0; startCondSinceMs = 0;
+        minuteCount = 0;
+      }
+      phase = PH_RETURN; phaseUntil = now + 600;
+      break;
+    }
+    case PH_RETURN: {
+      detachServo();                            // unpowered servo draws ~nothing
+      playPending();                            // ON/OFF tune now that the servo has let go
+      phase = PH_GAP; phaseUntil = now + 500;   // let the supply recover before the next move
+      break;
+    }
+    case PH_GAP:
+      phase = PH_IDLE;
+      break;
+  }
+}
+
+void requestStart(const String &reason) {
+  pumpReason = reason;
+  enqueue(SV_PRESS_ON);
+}
+
+void requestStop(const String &reason) {
+  pumpReason = reason;
+  enqueue(SV_PRESS_OFF);
+}
+
+void raiseAlarm(const String &msg) {
+  if (alarmMsg != msg) addLog("ALARM: %s", msg.c_str());
+  alarmMsg = msg;
+  time(&alarmTime);
+}
+
+// ======================= TIME / QUIET HOURS =======================
+bool timeValid() { time_t n; time(&n); return n > 1700000000; }
+
+bool inQuietHours() {
+  if (!S.quietEnabled || !timeValid()) return false;
+  time_t n; time(&n);
+  struct tm t; localtime_r(&n, &t);
+  int m = t.tm_hour * 60 + t.tm_min;
+  if (S.quietStart == S.quietEnd) return false;
+  if (S.quietStart < S.quietEnd) return m >= S.quietStart && m < S.quietEnd;
+  return m >= S.quietStart || m < S.quietEnd;   // crosses midnight
+}
+
+// ======================= SCHEDULES =======================
+void runSchedules() {
+  if (!timeValid()) return;
+  time_t n; time(&n);
+  struct tm t; localtime_r(&n, &t);
+  int minute = t.tm_hour * 60 + t.tm_min;
+
+  for (int i = 0; i < S.schedCount; i++) {
+    Sched &sc = S.sched[i];
+    if (!sc.en || sc.minute != minute || lastFiredDay[i] == t.tm_yday) continue;
+    lastFiredDay[i] = t.tm_yday;
+    char hhmm[8]; snprintf(hhmm, sizeof(hhmm), "%02d:%02d", sc.minute / 60, sc.minute % 60);
+
+    if (pumpOn) { addLog("Schedule %s skipped - pump already running", hhmm); continue; }
+    if (alarmMsg.length()) { addLog("Schedule %s skipped - alarm active", hhmm); continue; }
+    if (readingSaysOverFull() || !readingUsable()) { addLog("Schedule %s skipped - no good sensor reading", hhmm); continue; }
+    if (sensDist <= S.fullCm + S.nearCm) { addLog("Schedule %s skipped - tank nearly full", hhmm); continue; }
+
+    scheduleUntilMs = millis() + (unsigned long)sc.durMin * 60000UL;
+    if (scheduleUntilMs == 0) scheduleUntilMs = 1;
+    requestStart(String("schedule ") + hhmm + ", " + sc.durMin + " min");
+  }
+}
+
+// ======================= AUTO LOGIC =======================
+String pendingText = "";
+
+void runLogic() {
+  unsigned long now = millis();
+  pendingText = "";
+  bool usable = readingUsable();
+
+  if (pumpOn) {
+    startCondSinceMs = 0;
+
+    // scheduled run finished
+    if (scheduleUntilMs != 0 && (long)(scheduleUntilMs - now) <= 0) {
+      requestStop("schedule finished");
+      return;
+    }
+
+    // forced run finished
+    if (overrideUntilMs != 0 && !overrideActive()) {
+      requestStop("forced run time over");
+      return;
+    }
+
+    // full -> stop (not during a forced run)
+    if (!overrideActive()) {
+      bool full = (usable && sensDist <= S.stopCm) || readingSaysOverFull();
+      if (full) {
+        if (stopCondSinceMs == 0) stopCondSinceMs = now;
+        unsigned long held = now - stopCondSinceMs;
+        if (held >= (unsigned long)S.stopConfirmS * 1000UL) { requestStop("tank full"); return; }
+        pendingText = "Stopping (full) in " + String((S.stopConfirmS * 1000UL - held) / 1000 + 1) + " s";
+      } else stopCondSinceMs = 0;
+    }
+
+    // sensor silent while running -> stop (forced runs are already time-limited)
+    if (!overrideActive() && !sensorFresh()) {
+      raiseAlarm("Sensor offline while pump running - pump stopped");
+      requestStop("sensor offline");
+      return;
+    }
+
+    // max run time
+    if (now - pumpSinceMs > (unsigned long)S.maxRunMin * 60000UL) {
+      raiseAlarm("Max run time reached - pump stopped");
+      requestStop("max run time");
+      return;
+    }
+
+    // level must keep rising (dry run / no water supply / broken pipe)
+    if (!overrideActive() && usable) {
+      if (noRiseRefDist < 0) { noRiseRefDist = sensDist; noRiseRefMs = now; }
+      else if (noRiseRefDist - sensDist >= S.noRiseCm) { noRiseRefDist = sensDist; noRiseRefMs = now; }
+      else if (now - noRiseRefMs > (unsigned long)S.noRiseMin * 60000UL) {
+        raiseAlarm("Water level not rising - check pump / supply");
+        requestStop("level not rising");
+        return;
+      }
+    }
+    return;
+  }
+
+  // ---- pump believed OFF ----
+  stopCondSinceMs = 0;
+
+  // someone started the pump by hand? Needs a steady climb every minute for HAND_MIN minutes,
+  // so a single wrong reading can never trigger it.
+  if (!usable) minuteCount = 0;
+  else if (now - lastMinuteMs >= 60000UL) {
+    lastMinuteMs = now;
+    if (minuteCount == HAND_MIN + 1) {
+      for (int i = 0; i < HAND_MIN; i++) minuteDist[i] = minuteDist[i + 1];
+      minuteCount--;
+    }
+    minuteDist[minuteCount++] = sensDist;
+    if (minuteCount == HAND_MIN + 1) {
+      bool steady = true;
+      for (int i = 1; i <= HAND_MIN; i++) {
+        float step = minuteDist[i - 1] - minuteDist[i];          // positive = water rose
+        if (step < -0.3f || step > 15.0f) { steady = false; break; }
+      }
+      float total = minuteDist[0] - minuteDist[HAND_MIN];
+      if (steady && total >= 3.0f) {
+        pumpOn = true; pumpSinceMs = now; pumpReason = "detected running (started by hand?)";
+        noRiseRefDist = sensDist; noRiseRefMs = now; runStartDist = sensDist;
+        addLog("Level rose %.1f cm in %d min while pump marked OFF - tracking it as ON so it stops at full", total, HAND_MIN);
+        minuteCount = 0;
+        return;
+      }
+    }
+  }
+
+  if (!S.autoEnabled) { startCondSinceMs = 0; return; }
+  if (alarmMsg.length()) { startCondSinceMs = 0; pendingText = "Auto paused - clear the alarm"; return; }
+  if (!usable) { startCondSinceMs = 0; return; }
+
+  if (sensDist >= S.startCm) {
+    if (inQuietHours()) { startCondSinceMs = 0; pendingText = "Low, but quiet hours - waiting"; return; }
+    if (startCondSinceMs == 0) startCondSinceMs = now;
+    unsigned long held = now - startCondSinceMs;
+    if (held >= (unsigned long)S.startConfirmS * 1000UL) {
+      requestStart("auto, level low");
+      startCondSinceMs = 0;
+    } else {
+      pendingText = "Starting (low) in " + String((S.startConfirmS * 1000UL - held) / 1000 + 1) + " s";
+    }
+  } else {
+    startCondSinceMs = 0;
+  }
+}
+
+// ======================= SETTINGS STORAGE =======================
+void saveSettings() {
+  prefs.putBytes("s", &S, sizeof(S));
+}
+
+void loadSettings() {
+  defaultSettings();
+  if (prefs.getBytesLength("s") == sizeof(S)) prefs.getBytes("s", &S, sizeof(S));
+}
+
+void settingsToJson(JsonObject o) {
+  o["emptyCm"] = S.emptyCm;  o["fullCm"] = S.fullCm;  o["startCm"] = S.startCm;  o["stopCm"] = S.stopCm;
+  o["nearCm"] = S.nearCm;  o["startConfirmS"] = S.startConfirmS;  o["stopConfirmS"] = S.stopConfirmS;
+  o["autoEnabled"] = S.autoEnabled;  o["maxRunMin"] = S.maxRunMin;  o["noRiseMin"] = S.noRiseMin;
+  o["noRiseCm"] = S.noRiseCm;  o["sensorTimeoutS"] = S.sensorTimeoutS;  o["overrideMaxMin"] = S.overrideMaxMin;
+  o["quietEnabled"] = S.quietEnabled;  o["quietStart"] = S.quietStart;  o["quietEnd"] = S.quietEnd;
+  o["restAngle"] = S.restAngle;  o["pressOnAngle"] = S.pressOnAngle;  o["pressOffAngle"] = S.pressOffAngle;
+  o["pressHoldMs"] = S.pressHoldMs;  o["buzzerEnabled"] = S.buzzerEnabled;
+  JsonArray a = o["schedules"].to<JsonArray>();
+  for (int i = 0; i < S.schedCount; i++) {
+    JsonObject e = a.add<JsonObject>();
+    e["m"] = S.sched[i].minute; e["d"] = S.sched[i].durMin; e["e"] = S.sched[i].en;
+  }
+}
+
+// returns "" if OK, otherwise the problem
+String applySettings(JsonObject o) {
+  Settings n = S;
+  if (o["emptyCm"].is<float>()) n.emptyCm = o["emptyCm"];
+  if (o["fullCm"].is<float>()) n.fullCm = o["fullCm"];
+  if (o["startCm"].is<float>()) n.startCm = o["startCm"];
+  if (o["stopCm"].is<float>()) n.stopCm = o["stopCm"];
+  if (o["nearCm"].is<float>()) n.nearCm = o["nearCm"];
+  if (o["startConfirmS"].is<int>()) n.startConfirmS = o["startConfirmS"];
+  if (o["stopConfirmS"].is<int>()) n.stopConfirmS = o["stopConfirmS"];
+  if (o["autoEnabled"].is<bool>()) n.autoEnabled = o["autoEnabled"];
+  if (o["maxRunMin"].is<int>()) n.maxRunMin = o["maxRunMin"];
+  if (o["noRiseMin"].is<int>()) n.noRiseMin = o["noRiseMin"];
+  if (o["noRiseCm"].is<float>()) n.noRiseCm = o["noRiseCm"];
+  if (o["sensorTimeoutS"].is<int>()) n.sensorTimeoutS = o["sensorTimeoutS"];
+  if (o["overrideMaxMin"].is<int>()) n.overrideMaxMin = o["overrideMaxMin"];
+  if (o["quietEnabled"].is<bool>()) n.quietEnabled = o["quietEnabled"];
+  if (o["quietStart"].is<int>()) n.quietStart = o["quietStart"];
+  if (o["quietEnd"].is<int>()) n.quietEnd = o["quietEnd"];
+  if (o["restAngle"].is<int>()) n.restAngle = o["restAngle"];
+  if (o["pressOnAngle"].is<int>()) n.pressOnAngle = o["pressOnAngle"];
+  if (o["pressOffAngle"].is<int>()) n.pressOffAngle = o["pressOffAngle"];
+  if (o["pressHoldMs"].is<int>()) n.pressHoldMs = o["pressHoldMs"];
+  if (o["buzzerEnabled"].is<bool>()) n.buzzerEnabled = o["buzzerEnabled"];
+  if (o["schedules"].is<JsonArray>()) {
+    JsonArray a = o["schedules"].as<JsonArray>();
+    if (a.size() > MAX_SCHED) return "At most 6 schedules";
+    n.schedCount = 0;
+    for (JsonObject e : a) {
+      int m = e["m"] | -1, d = e["d"] | 0;
+      if (m < 0 || m >= 1440) return "Schedule time out of range";
+      if (d < 1 || d > 240) return "Schedule length must be 1-240 min";
+      n.sched[n.schedCount].minute = m;
+      n.sched[n.schedCount].durMin = d;
+      n.sched[n.schedCount].en = e["e"] | true;
+      n.schedCount++;
+    }
+  }
+
+  if (n.fullCm < 20) return "Full distance can't be under 20 cm (sensor blind zone)";
+  if (!(n.fullCm < n.emptyCm)) return "Full distance must be less than empty distance";
+  if (!(n.stopCm >= n.fullCm - 5 && n.stopCm < n.startCm)) return "Stop distance must be near full and below start distance";
+  if (!(n.startCm > n.stopCm + 5 && n.startCm <= n.emptyCm)) return "Start distance must be between stop and empty";
+  if (n.startConfirmS < 5 || n.startConfirmS > 600) return "Start confirm time must be 5-600 s";
+  if (n.stopConfirmS < 1 || n.stopConfirmS > 60) return "Stop confirm time must be 1-60 s";
+  if (n.maxRunMin < 1 || n.maxRunMin > 600) return "Max run time must be 1-600 min";
+  if (n.noRiseMin < 2 || n.noRiseMin > 120) return "No-rise time must be 2-120 min";
+  if (n.sensorTimeoutS < 15 || n.sensorTimeoutS > 600) return "Sensor timeout must be 15-600 s";
+  if (n.overrideMaxMin < 1 || n.overrideMaxMin > 30) return "Forced run limit must be 1-30 min";
+  if (n.quietStart >= 1440 || n.quietEnd >= 1440) return "Quiet hours out of range";
+  if (n.restAngle > 180 || n.pressOnAngle > 180 || n.pressOffAngle > 180) return "Servo angles must be 0-180";
+  if (n.pressHoldMs < 200 || n.pressHoldMs > 3000) return "Press hold must be 200-3000 ms";
+
+  bool restChanged = n.restAngle != S.restAngle;
+  S = n;
+  saveSettings();
+  if (restChanged) { enqueue(SV_REST_ON); enqueue(SV_REST_OFF); }
+  addLog("Settings saved");
+  return "";
+}
+
+// ======================= HTTP =======================
+void cors() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+void sendJson(int code, JsonDocument &doc) {
+  String out; serializeJson(doc, out);
+  cors();
+  server.send(code, "application/json", out);
+}
+
+void sendError(int code, const String &msg) {
+  JsonDocument d; d["ok"] = false; d["error"] = msg;
+  sendJson(code, d);
+}
+
+bool readBody(JsonDocument &doc) {
+  if (!server.hasArg("plain")) return true;  // empty body is fine
+  return !deserializeJson(doc, server.arg("plain"));
+}
+
+void handleHello() {
+  JsonDocument d;
+  d["device"] = "tank-pump-controller"; d["version"] = FW_VERSION; d["name"] = HOSTNAME;
+  sendJson(200, d);
+}
+
+void handleStatus() {
+  JsonDocument d;
+  unsigned long now = millis();
+
+  JsonObject p = d["pump"].to<JsonObject>();
+  p["on"] = pumpOn;
+  p["runningS"] = pumpOn ? (now - pumpSinceMs) / 1000 : 0;
+  p["reason"] = pumpReason;
+  p["forced"] = overrideActive();
+  p["forcedLeftS"] = overrideActive() ? (overrideUntilMs - now) / 1000 : 0;
+  p["busy"] = servoBusy();
+  p["scheduleLeftS"] = (pumpOn && scheduleUntilMs != 0) ? (long)(scheduleUntilMs - now) / 1000 : 0;
+  float runMin = (now - pumpSinceMs) / 60000.0f;
+  if (pumpOn && readingUsable() && runStartDist < 0) runStartDist = sensDist;
+  p["riseCmPerMin"] = (pumpOn && readingUsable() && runStartDist > 0 && runMin >= 2)
+                        ? (runStartDist - sensDist) / runMin : -1.0f;
+
+  JsonObject l = d["level"].to<JsonObject>();
+  l["dist"] = sensDist;
+  l["state"] = everHeardSensor ? sensState : String("none");
+  l["usable"] = readingUsable();
+  l["percent"] = (readingUsable() || readingSaysOverFull()) ? (readingSaysOverFull() ? 100.0f : levelPercent()) : -1.0f;
+  l["waterCm"] = readingUsable() ? max(0.0f, S.emptyCm - sensDist) : -1.0f;
+  l["ageS"] = everHeardSensor ? (now - sensLastMs) / 1000 : -1;
+  l["spread"] = sensSpread;
+  l["good"] = sensGood;
+  l["sensorRssi"] = sensRssi;
+  l["online"] = sensorFresh();
+
+  JsonObject a = d["auto"].to<JsonObject>();
+  a["enabled"] = S.autoEnabled;
+  a["pending"] = pendingText;
+  a["quietNow"] = inQuietHours();
+
+  d["alarm"] = alarmMsg;
+  d["alarmTime"] = (long)alarmTime;
+  time_t t; time(&t);
+  d["time"] = timeValid() ? (long)t : 0;
+  d["uptimeS"] = now / 1000;
+  d["rssi"] = WiFi.RSSI();
+  JsonObject th = d["thresholds"].to<JsonObject>();
+  th["emptyCm"] = S.emptyCm; th["fullCm"] = S.fullCm; th["startCm"] = S.startCm;
+  th["stopCm"] = S.stopCm; th["nearCm"] = S.nearCm; th["overrideMaxMin"] = S.overrideMaxMin;
+  sendJson(200, d);
+}
+
+void handleSensorPost() {
+  JsonDocument b;
+  if (!readBody(b)) { sendError(400, "bad json"); return; }
+  sensState = b["state"] | "none";
+  sensDist = b["dist"] | -1.0f;
+  sensSpread = b["spread"] | 0.0f;
+  sensGood = b["good"] | 0;
+  sensRssi = b["rssi"] | 0;
+  sensLastMs = millis();
+  if (!everHeardSensor) addLog("Sensor node connected");
+  everHeardSensor = true;
+  if (sensState == "ok") sensLastOkMs = millis();
+  JsonDocument d; d["ok"] = true;
+  sendJson(200, d);
+}
+
+void handleStart() {
+  JsonDocument b;
+  if (!readBody(b)) { sendError(400, "bad json"); return; }
+  bool force = b["force"] | false;
+  int minutes = b["minutes"] | 0;
+
+  if (pumpOn) { sendError(409, "Pump is already running"); return; }
+
+  bool full = readingSaysOverFull() || (readingUsable() && sensDist <= S.fullCm);
+  bool near = !full && readingUsable() && sensDist <= S.fullCm + S.nearCm;
+  bool noSensor = !readingUsable() && !readingSaysOverFull();
+
+  if (!force) {
+    if (full || noSensor) {
+      JsonDocument d; d["ok"] = false;
+      d["needConfirm"] = full ? "full" : "nosensor";
+      d["message"] = full
+        ? "Tank is already full. Continuing WILL make the tank overflow."
+        : "No reliable reading from the tank sensor. The pump can't stop by itself at full.";
+      d["maxMinutes"] = S.overrideMaxMin;
+      sendJson(409, d);
+      return;
+    }
+    if (near) {
+      JsonDocument d; d["ok"] = false; d["needConfirm"] = "near";
+      d["message"] = "Tank is nearly full (" + String(sensDist, 0) + " cm). It will stop automatically at full.";
+      sendJson(409, d);
+      return;
+    }
+  }
+
+  if (full || noSensor) {
+    if (minutes < 1) minutes = 1;
+    if (minutes > S.overrideMaxMin) minutes = S.overrideMaxMin;
+    overrideUntilMs = millis() + (unsigned long)minutes * 60000UL;
+    if (overrideUntilMs == 0) overrideUntilMs = 1;
+    addLog("Forced start for %d min (%s)", minutes, full ? "tank full" : "no sensor");
+    requestStart(String("manual, forced ") + minutes + " min");
+  } else {
+    overrideUntilMs = 0;
+    requestStart("manual");
+  }
+  JsonDocument d; d["ok"] = true;
+  sendJson(200, d);
+}
+
+void handleStop() {
+  requestStop("manual");
+  scheduleUntilMs = 0;
+  JsonDocument d; d["ok"] = true;
+  sendJson(200, d);
+}
+
+void handleAssume() {
+  JsonDocument b;
+  if (!readBody(b)) { sendError(400, "bad json"); return; }
+  bool on = b["on"] | false;
+  pumpOn = on;
+  if (on) { pumpSinceMs = millis(); pumpReason = "set from app"; noRiseRefDist = -1; runStartDist = -1; }
+  else { overrideUntilMs = 0; }
+  minuteCount = 0;
+  addLog("Pump state corrected from app: %s", on ? "ON" : "OFF");
+  JsonDocument d; d["ok"] = true;
+  sendJson(200, d);
+}
+
+void handleAuto() {
+  JsonDocument b;
+  if (!readBody(b)) { sendError(400, "bad json"); return; }
+  S.autoEnabled = b["enabled"] | S.autoEnabled;
+  saveSettings();
+  addLog("Auto mode %s", S.autoEnabled ? "ON" : "OFF");
+  JsonDocument d; d["ok"] = true; d["enabled"] = S.autoEnabled;
+  sendJson(200, d);
+}
+
+void handleClearAlarm() {
+  if (alarmMsg.length()) addLog("Alarm cleared");
+  alarmMsg = ""; alarmTime = 0;
+  JsonDocument d; d["ok"] = true;
+  sendJson(200, d);
+}
+
+void handleTestOff() {
+  if (servoBusy()) { sendError(409, "Servo busy"); return; }
+  pumpReason = "test press";
+  enqueue(SV_PRESS_OFF);
+  JsonDocument d; d["ok"] = true;
+  sendJson(200, d);
+}
+
+void handleGetSettings() {
+  JsonDocument d;
+  settingsToJson(d.to<JsonObject>());
+  sendJson(200, d);
+}
+
+void handlePostSettings() {
+  JsonDocument b;
+  if (!readBody(b)) { sendError(400, "bad json"); return; }
+  String err = applySettings(b.as<JsonObject>());
+  if (err.length()) { sendError(400, err); return; }
+  JsonDocument d; d["ok"] = true;
+  settingsToJson(d["settings"].to<JsonObject>());
+  sendJson(200, d);
+}
+
+void handleResetSettings() {
+  defaultSettings(); saveSettings();
+  addLog("Settings reset to defaults");
+  JsonDocument d; d["ok"] = true;
+  sendJson(200, d);
+}
+
+void handleLog() {
+  JsonDocument d;
+  JsonArray arr = d["entries"].to<JsonArray>();
+  for (int i = 0; i < logCount; i++) {
+    int idx = (logHead - 1 - i + LOG_SIZE) % LOG_SIZE;   // newest first
+    JsonObject e = arr.add<JsonObject>();
+    e["t"] = (long)logBuf[idx].t;
+    e["up"] = logBuf[idx].up;
+    e["msg"] = logBuf[idx].msg;
+  }
+  d["uptimeS"] = millis() / 1000;
+  sendJson(200, d);
+}
+
+void handleNotFound() {
+  if (server.method() == HTTP_OPTIONS) { cors(); server.send(204); return; }
+  sendError(404, "not found");
+}
+
+// ======================= WIFI =======================
+void connectWifi() {
+  WiFi.setHostname(HOSTNAME);   // must come before WiFi.mode() on newer ESP32 cores
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("Connecting to WiFi");
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) { delay(500); Serial.print("."); }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("Connected. Controller address: http://"); Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("WiFi not connected yet - retrying in background");
+  }
+  WiFi.setSleep(false);
+}
+
+// ======================= SETUP / LOOP =======================
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  pinMode(BUZZER_PIN, OUTPUT); buzzerSilence();
+  pinMode(LED_PIN, OUTPUT);    digitalWrite(LED_PIN, LOW);
+
+  for (int i = 0; i < MAX_SCHED; i++) lastFiredDay[i] = -1;
+  prefs.begin("pump", false);
+  loadSettings();
+
+  ESP32PWM::allocateTimer(0);
+  // park both servos at rest, one after the other
+  enqueue(SV_REST_ON);
+  enqueue(SV_REST_OFF);
+
+  connectWifi();
+  configTime(19800, 0, "pool.ntp.org", "time.google.com");   // IST = UTC+5:30
+
+  if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
+
+  server.on("/api/hello",          HTTP_GET,  handleHello);
+  server.on("/api/status",         HTTP_GET,  handleStatus);
+  server.on("/api/sensor",         HTTP_POST, handleSensorPost);
+  server.on("/api/pump/start",     HTTP_POST, handleStart);
+  server.on("/api/pump/stop",      HTTP_POST, handleStop);
+  server.on("/api/pump/assume",    HTTP_POST, handleAssume);
+  server.on("/api/auto",           HTTP_POST, handleAuto);
+  server.on("/api/alarm/clear",    HTTP_POST, handleClearAlarm);
+  server.on("/api/servo/test-off", HTTP_POST, handleTestOff);
+  server.on("/api/settings",       HTTP_GET,  handleGetSettings);
+  server.on("/api/settings",       HTTP_POST, handlePostSettings);
+  server.on("/api/settings/reset", HTTP_POST, handleResetSettings);
+  server.on("/api/log",            HTTP_GET,  handleLog);
+  server.onNotFound(handleNotFound);
+  server.begin();
+
+  addLog("Controller started (fw %s)", FW_VERSION);
+  soundBoot();
+  // We can't know the starter's real state after a reboot; press OFF once to be sure.
+  pumpReason = "startup safety";
+  enqueue(SV_PRESS_OFF);
+}
+
+void loop() {
+  server.handleClient();
+  serviceServo();
+
+  static unsigned long lastLogic = 0;
+  if (millis() - lastLogic >= 500) { lastLogic = millis(); runSchedules(); runLogic(); }
+
+  // LED: solid = pump on, blinking = alarm, off = idle
+  static unsigned long lastBlink = 0; static bool blink = false;
+  if (alarmMsg.length()) {
+    if (millis() - lastBlink > 400) { lastBlink = millis(); blink = !blink; digitalWrite(LED_PIN, blink); }
+  } else digitalWrite(LED_PIN, pumpOn ? HIGH : LOW);
+
+  // alarm chirp every 15 s
+  static unsigned long lastChirp = 0;
+  if (alarmMsg.length() && millis() - lastChirp > 15000 && !servoBusy() && melody == nullptr) {
+    lastChirp = millis(); soundAlarm();
+  }
+  serviceBuzzer();
+
+  static unsigned long lastWifi = 0;
+  if (millis() - lastWifi > 10000) {
+    lastWifi = millis();
+    if (WiFi.status() != WL_CONNECTED) { Serial.println("WiFi lost - reconnecting"); WiFi.reconnect(); }
+  }
+}

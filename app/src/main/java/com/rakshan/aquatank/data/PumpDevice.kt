@@ -1,0 +1,266 @@
+package com.rakshan.aquatank.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.random.Random
+
+/** An error the controller explained (e.g. "Pump is already running"). */
+class ControllerError(message: String) : IOException(message)
+
+interface PumpDevice {
+    suspend fun status(): DeviceStatus
+    suspend fun start(force: Boolean, minutes: Int = 0): StartResult
+    suspend fun stop()
+    suspend fun setAuto(enabled: Boolean)
+    suspend fun getConfig(): ControllerConfig
+    suspend fun saveConfig(config: ControllerConfig): ControllerConfig
+    suspend fun resetConfig()
+    suspend fun assumePump(on: Boolean)
+    suspend fun clearAlarm()
+    suspend fun testOffPress()
+    suspend fun controllerLog(): List<ControllerLogEntry>
+}
+
+/**
+ * Talks to the ground-floor ESP32 (pump_controller_ground.ino) on the home LAN.
+ *
+ *   GET  /api/status            live level, pump and alarm state
+ *   POST /api/pump/start        {"force":false} -> 200, or 409 {"needConfirm":"full|near|nosensor",...}
+ *   POST /api/pump/stop
+ *   POST /api/auto              {"enabled":true}
+ *   GET  /api/settings, POST /api/settings, POST /api/settings/reset
+ *   POST /api/pump/assume       {"on":true}  (fix the app's idea of the pump state, presses nothing)
+ *   POST /api/alarm/clear, POST /api/servo/test-off, GET /api/log, GET /api/hello
+ */
+class HttpPumpDevice(ip: String) : PumpDevice {
+
+    private val base: String = ip.trim().trimEnd('/').let {
+        if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+    }
+
+    private data class Reply(val code: Int, val body: String) {
+        val json: JSONObject get() = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+        val ok: Boolean get() = code in 200..299
+        fun errorText(): String = json.optString("error", "").ifBlank { "HTTP $code" }
+    }
+
+    private suspend fun call(path: String, method: String = "GET", body: String? = null, timeoutMs: Int = 3000): Reply =
+        withContext(Dispatchers.IO) {
+            val conn = (URL(base + path).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                if (method == "POST") {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    outputStream.use { it.write((body ?: "{}").toByteArray()) }
+                }
+            }
+            try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                Reply(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+    private suspend fun post(path: String, body: JSONObject = JSONObject()): Reply {
+        val r = call(path, "POST", body.toString())
+        if (!r.ok) throw ControllerError(r.errorText())
+        return r
+    }
+
+    override suspend fun status(): DeviceStatus {
+        val r = call("/api/status")
+        if (!r.ok) throw ControllerError(r.errorText())
+        return JsonCodec.statusFromJson(r.json)
+    }
+
+    override suspend fun start(force: Boolean, minutes: Int): StartResult {
+        val r = call("/api/pump/start", "POST", JSONObject().put("force", force).put("minutes", minutes).toString())
+        if (r.ok) return StartResult.Started
+        val need = r.json.optString("needConfirm", "")
+        if (r.code == 409 && need.isNotBlank()) {
+            return StartResult.NeedConfirm(need, r.json.optString("message", ""), r.json.optInt("maxMinutes", 5))
+        }
+        throw ControllerError(r.errorText())
+    }
+
+    override suspend fun stop() { post("/api/pump/stop") }
+
+    override suspend fun setAuto(enabled: Boolean) { post("/api/auto", JSONObject().put("enabled", enabled)) }
+
+    override suspend fun getConfig(): ControllerConfig {
+        val r = call("/api/settings")
+        if (!r.ok) throw ControllerError(r.errorText())
+        return JsonCodec.configFromJson(r.json)
+    }
+
+    override suspend fun saveConfig(config: ControllerConfig): ControllerConfig {
+        val r = call("/api/settings", "POST", JsonCodec.configToJson(config))
+        if (!r.ok) throw ControllerError(r.errorText())
+        return r.json.optJSONObject("settings")?.let { JsonCodec.configFromJson(it) } ?: config
+    }
+
+    override suspend fun resetConfig() { post("/api/settings/reset") }
+
+    override suspend fun assumePump(on: Boolean) { post("/api/pump/assume", JSONObject().put("on", on)) }
+
+    override suspend fun clearAlarm() { post("/api/alarm/clear") }
+
+    override suspend fun testOffPress() { post("/api/servo/test-off") }
+
+    override suspend fun controllerLog(): List<ControllerLogEntry> {
+        val r = call("/api/log")
+        if (!r.ok) throw ControllerError(r.errorText())
+        return JsonCodec.logFromJson(r.json)
+    }
+
+    companion object {
+        /** Quick check used by auto-discovery: is there an AquaTank controller at [ip]? */
+        suspend fun isController(ip: String, timeoutMs: Int = 700): Boolean = runCatching {
+            val r = HttpPumpDevice(ip).call("/api/hello", timeoutMs = timeoutMs)
+            r.ok && r.json.optString("device") == "tank-pump-controller"
+        }.getOrDefault(false)
+    }
+}
+
+/**
+ * A fake tank + controller so the whole app can be tried without hardware.
+ * Uses the same rules as the real firmware (distances in cm, confirm prompts, auto start/stop).
+ */
+class DemoPumpDevice : PumpDevice {
+    private var config = ControllerConfig()
+    private var dist = 95f
+    private var pump = false
+    private var pumpSince = 0L
+    private var reason = ""
+    private var forcedUntil = 0L
+    private var startDist = -1f
+    private var lowSince = 0L
+    private var alarm: String? = null
+    private var last = System.currentTimeMillis()
+    private val bootedAt = System.currentTimeMillis()
+    private var usageBurstUntil = 0L
+    private val log = ArrayDeque<ControllerLogEntry>()
+
+    private fun addLog(text: String) {
+        log.addFirst(ControllerLogEntry(System.currentTimeMillis() / 1000, (System.currentTimeMillis() - bootedAt) / 1000, text))
+        while (log.size > 40) log.removeLast()
+    }
+
+    private fun turnOn(why: String) {
+        pump = true; pumpSince = System.currentTimeMillis(); reason = why; startDist = dist
+        addLog("Pump ON ($why)")
+    }
+
+    private fun turnOff(why: String) {
+        if (pump) addLog("Pump OFF ($why)")
+        pump = false; forcedUntil = 0L; reason = why
+    }
+
+    @Synchronized
+    private fun tick() {
+        val now = System.currentTimeMillis()
+        val dt = ((now - last) / 1000f).coerceIn(0f, 10f)
+        last = now
+        if (now > usageBurstUntil && Random.nextFloat() < 0.012f) usageBurstUntil = now + Random.nextLong(5_000, 12_000)
+        val drainCmPerS = 0.06f + if (now < usageBurstUntil) 0.5f else 0f
+        val fillCmPerS = if (pump) 0.9f else 0f
+        dist = (dist + (drainCmPerS - fillCmPerS) * dt).coerceIn(15f, config.emptyCm)
+
+        val c = config
+        val forced = forcedUntil > now
+        if (pump) {
+            if (forcedUntil != 0L && !forced) turnOff("forced run time over")
+            else if (!forced && dist <= c.stopCm) turnOff("tank full")
+        } else if (c.autoEnabled && alarm == null) {
+            if (dist >= c.startCm) {
+                if (lowSince == 0L) lowSince = now
+                if (now - lowSince >= c.startConfirmS * 1000L) { turnOn("auto, level low"); lowSince = 0L }
+            } else lowSince = 0L
+        }
+    }
+
+    override suspend fun status(): DeviceStatus {
+        delay(60)
+        tick()
+        synchronized(this) {
+            val c = config
+            val now = System.currentTimeMillis()
+            val close = dist < 25f
+            val runMin = (now - pumpSince) / 60_000f
+            val pending = if (!pump && c.autoEnabled && lowSince != 0L) {
+                "Starting (low) in ${((c.startConfirmS * 1000L - (now - lowSince)) / 1000 + 1).coerceAtLeast(1)} s"
+            } else ""
+            return DeviceStatus(
+                pumpOn = pump,
+                runningS = if (pump) (now - pumpSince) / 1000 else 0,
+                reason = reason,
+                forced = forcedUntil > now,
+                forcedLeftS = ((forcedUntil - now) / 1000).coerceAtLeast(0),
+                scheduleLeftS = 0,
+                busy = false,
+                riseCmPerMin = if (pump && runMin >= 0.2f) (startDist - dist) / runMin else null,
+                distCm = if (close) null else dist,
+                sensorState = if (close) SensorState.CLOSE else SensorState.OK,
+                usable = !close,
+                levelPct = if (close) 100f else levelPctFor(dist, c.emptyCm, c.fullCm),
+                waterCm = if (close) null else (c.emptyCm - dist).coerceAtLeast(0f),
+                sensorAgeS = 1,
+                spreadCm = 0.6f,
+                goodPings = 14,
+                sensorRssi = -67,
+                sensorOnline = true,
+                autoEnabled = c.autoEnabled,
+                pending = pending,
+                quietNow = false,
+                alarm = alarm,
+                uptimeSec = (now - bootedAt) / 1000,
+                rssi = -55 + Random.nextInt(-3, 4),
+                emptyCm = c.emptyCm, fullCm = c.fullCm, startCm = c.startCm, stopCm = c.stopCm,
+                nearCm = c.nearCm, overrideMaxMin = c.overrideMaxMin,
+            )
+        }
+    }
+
+    override suspend fun start(force: Boolean, minutes: Int): StartResult {
+        delay(150)
+        tick()
+        synchronized(this) {
+            val c = config
+            if (pump) throw ControllerError("Pump is already running")
+            val full = dist <= c.fullCm
+            val near = !full && dist <= c.fullCm + c.nearCm
+            if (!force && full) return StartResult.NeedConfirm("full", "Tank is already full. Continuing WILL make the tank overflow.", c.overrideMaxMin)
+            if (!force && near) return StartResult.NeedConfirm("near", "Tank is nearly full (${dist.toInt()} cm). It will stop automatically at full.", c.overrideMaxMin)
+            if (full) {
+                forcedUntil = System.currentTimeMillis() + minutes.coerceIn(1, c.overrideMaxMin) * 60_000L
+                turnOn("manual, forced ${minutes.coerceIn(1, c.overrideMaxMin)} min")
+            } else turnOn("manual")
+            return StartResult.Started
+        }
+    }
+
+    override suspend fun stop() { delay(150); synchronized(this) { turnOff("manual") } }
+    override suspend fun setAuto(enabled: Boolean) { delay(80); synchronized(this) { config = config.copy(autoEnabled = enabled) } }
+    override suspend fun getConfig(): ControllerConfig { delay(80); return config }
+    override suspend fun saveConfig(config: ControllerConfig): ControllerConfig {
+        delay(200)
+        config.validate()?.let { throw ControllerError(it) }
+        this.config = config
+        addLog("Settings saved")
+        return config
+    }
+    override suspend fun resetConfig() { delay(100); config = ControllerConfig(); addLog("Settings reset to defaults") }
+    override suspend fun assumePump(on: Boolean) { synchronized(this) { pump = on; if (on) { pumpSince = System.currentTimeMillis(); startDist = dist; reason = "set from app" } } }
+    override suspend fun clearAlarm() { alarm = null }
+    override suspend fun testOffPress() { delay(150); synchronized(this) { turnOff("test press") } }
+    override suspend fun controllerLog(): List<ControllerLogEntry> = synchronized(this) { log.toList() }
+}
