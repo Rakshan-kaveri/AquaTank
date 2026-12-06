@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Rakshan-kaveri/AquaTank/releases/latest"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
+  <a href="https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.0.apk"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
   <img src="https://img.shields.io/badge/ESP32-×2-3b82f6?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32 x2">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-a78bfa?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Compose">
   <img src="https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge" alt="MIT">
@@ -112,7 +112,7 @@ Mount the sensor pointing straight down, **at least 25 cm above the full line** 
 - **Settings:** find the controller automatically on your WiFi, tank levels in cm, glitch protection, safety limits, servo angles and the buzzer.
 - **Demo mode:** a simulated tank, so you can try everything without hardware.
 
-**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/releases/latest)** (Android 8.0+), or build it yourself in Android Studio.
+**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.0.apk)** (Android 8.0+), or build it yourself in Android Studio.
 
 ---
 
@@ -151,7 +151,7 @@ cp secrets.example.h secrets.h   # then put your WiFi name/password in secrets.h
 
 ### 2. App
 
-Open the project in Android Studio → **Build → Build APK(s)**, or grab the APK from Releases.
+Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v1.0.apk`](apk/AquaTank-v1.0.apk).
 In the app: Settings → turn off **Demo mode** → **Find controller automatically**.
 
 ---
@@ -184,6 +184,7 @@ docs/
   screenshots/               app screenshots
   photos/                    the real build
   WIRING.md                  detailed wiring notes
+apk/                         ready-to-install Android APK
 ```
 
 ## ⚠️ Safety

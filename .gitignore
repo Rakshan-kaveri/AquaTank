@@ -12,5 +12,6 @@
 # WiFi credentials for the ESP32 firmware
 secrets.h
 *.apk
+!apk/*.apk
 /release/
 local.properties
