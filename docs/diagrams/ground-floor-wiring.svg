@@ -53,59 +53,59 @@
   <text x="58" y="102" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="17" fill="#8a9bb8">ESP32 + 2× MG90S servos pressing the pump starter · active buzzer · 12 V supply</text>
   <rect x="48" y="154" width="150" height="92" rx="16" fill="#111827" fill-opacity="0.88" stroke="#1e2a44" stroke-width="1.5" filter="url(#shadow)"/>
 <text x="123" y="191" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="20" font-weight="800" fill="#fbbf24" text-anchor="middle" >12 V DC</text>
-<text x="123" y="218" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#8a9bb8" text-anchor="middle" >0.5 A adapter</text>
+<text x="123" y="218" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#8a9bb8" text-anchor="middle" >0.5 A adapter</text>
 <path d="M198 200 H252" fill="none" stroke="#fbbf24" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <rect x="250" y="140" width="400" height="160" rx="14" fill="#0b0f19" stroke="#334155" stroke-width="2" filter="url(#shadow)"/>
 <rect x="262" y="178" width="44" height="44" rx="6" fill="#111"/><circle cx="284" cy="200" r="11" fill="#2a2a2a" stroke="#555"/>
-<text x="284" y="238" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="11" font-weight="700" fill="#8a9bb8" text-anchor="middle" >DC IN</text>
+<text x="284" y="238" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.0" font-weight="700" fill="#8a9bb8" text-anchor="middle" >DC IN</text>
 <rect x="350" y="180" width="52" height="34" rx="3" fill="#1f2937" stroke="#475569"/>
 <rect x="364" y="214" width="24" height="8" fill="#94a3b8"/>
-<text x="376" y="202" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="9" font-weight="700" fill="#8a9bb8" text-anchor="middle" >AMS1117</text>
+<text x="376" y="202" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.2" font-weight="700" fill="#8a9bb8" text-anchor="middle" >AMS1117</text>
 <rect x="420" y="180" width="52" height="34" rx="3" fill="#1f2937" stroke="#475569"/>
 <rect x="434" y="214" width="24" height="8" fill="#94a3b8"/>
-<text x="446" y="202" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="9" font-weight="700" fill="#8a9bb8" text-anchor="middle" >AMS1117</text>
+<text x="446" y="202" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.2" font-weight="700" fill="#8a9bb8" text-anchor="middle" >AMS1117</text>
 <rect x="500" y="180" width="60" height="40" rx="3" fill="#cbd5e1"/><rect x="510" y="188" width="40" height="10" fill="#94a3b8"/>
-<text x="530" y="238" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="11" font-weight="700" fill="#8a9bb8" text-anchor="middle" >USB-A</text>
+<text x="530" y="238" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.0" font-weight="700" fill="#8a9bb8" text-anchor="middle" >USB-A</text>
 <circle cx="610" cy="198" r="7" fill="#22c55e" filter="url(#glow)"/>
-<text x="450" y="166" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="700" fill="#e6edf7" text-anchor="middle" >HW-131 breadboard supply · 5 V (linear)</text>
+<text x="450" y="166" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="700" fill="#e6edf7" text-anchor="middle" >HW-131 breadboard supply · 5 V (linear)</text>
 <rect x="280" y="250" width="30" height="16" rx="3" fill="#facc15"/>
-<text x="295" y="262" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="10" font-weight="800" fill="#422006" text-anchor="middle" >5V</text>
+<text x="295" y="262" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="800" fill="#422006" text-anchor="middle" >5V</text>
 <rect x="565" y="250" width="30" height="16" rx="3" fill="#facc15"/>
-<text x="580" y="262" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="10" font-weight="800" fill="#422006" text-anchor="middle" >5V</text>
-<text x="355" y="285" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="800" fill="#22d3ee" text-anchor="start" >OUT A · servos</text>
-<text x="545" y="285" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="800" fill="#22d3ee" text-anchor="end" >OUT B · ESP32</text>
+<text x="580" y="262" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="800" fill="#422006" text-anchor="middle" >5V</text>
+<text x="292" y="285" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="800" fill="#22d3ee" text-anchor="start" >OUT A · servos</text>
+<text x="612" y="285" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="800" fill="#22d3ee" text-anchor="end" >OUT B · ESP32</text>
 <rect x="275" y="295" width="10" height="10" rx="2" fill="#94a3b8"/>
 <rect x="305" y="295" width="10" height="10" rx="2" fill="#ef4444"/>
 <rect x="555" y="295" width="10" height="10" rx="2" fill="#ef4444"/>
 <rect x="595" y="295" width="10" height="10" rx="2" fill="#94a3b8"/>
-<text x="268" y="324" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="800" fill="#94a3b8" text-anchor="middle" >−</text>
-<text x="322" y="324" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="800" fill="#ef4444" text-anchor="middle" >+</text>
+<text x="268" y="324" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="800" fill="#94a3b8" text-anchor="middle" >−</text>
+<text x="322" y="324" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="800" fill="#ef4444" text-anchor="middle" >+</text>
 <path d="M310 300 V420" fill="none" stroke="#ef4444" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <path d="M280 300 V350 H40 V880" fill="none" stroke="#94a3b8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <path d="M90 420 H440" fill="none" stroke="#ef4444" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <path d="M20 880 H470" fill="none" stroke="#94a3b8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
-<text x="452" y="425" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="700" fill="#ef4444" text-anchor="start" >+5 V servo rail</text>
-<text x="482" y="885" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="700" fill="#94a3b8" text-anchor="start" >GND rail</text>
+<text x="452" y="425" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="700" fill="#ef4444" text-anchor="start" >+5 V servo rail</text>
+<text x="482" y="885" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="700" fill="#94a3b8" text-anchor="start" >GND rail</text>
 <circle cx="310" cy="420" r="5" fill="#ef4444" filter="url(#glow)"/>
 <circle cx="40" cy="880" r="5" fill="#94a3b8" filter="url(#glow)"/>
 <path d="M90 420 V560" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <path d="M90 660 V880" fill="none" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <rect x="74" y="560" width="32" height="100" rx="7" fill="#1e293b" stroke="#64748b"/>
 <rect x="74" y="626" width="32" height="34" fill="#94a3b8"/>
-<text x="90" y="580" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="800" fill="#e6edf7" text-anchor="middle" >+</text>
+<text x="90" y="580" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="800" fill="#e6edf7" text-anchor="middle" >+</text>
 <text x="90" y="650" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16" font-weight="900" fill="#1e293b" text-anchor="middle" >−</text>
 <path d="M136 420 V600" fill="none" stroke="#ef4444" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <path d="M136 622 V880" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <circle cx="136" cy="611" r="11" fill="#d97706" stroke="#fbbf24"/>
-<text x="136" y="615" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="8" font-weight="800" fill="#451a03" text-anchor="middle" >104</text>
+<text x="136" y="615" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="10.0" font-weight="800" fill="#451a03" text-anchor="middle" >104</text>
 <circle cx="90" cy="420" r="4" fill="#ef4444" filter="url(#glow)"/>
 <circle cx="90" cy="880" r="4" fill="#94a3b8" filter="url(#glow)"/>
 <circle cx="136" cy="420" r="4" fill="#ef4444" filter="url(#glow)"/>
 <circle cx="136" cy="880" r="4" fill="#94a3b8" filter="url(#glow)"/>
-<text x="60" y="918" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" fill="#e6edf7" text-anchor="start" >1000µF 25 V electrolytic</text>
-<text x="60" y="936" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="600" fill="#8a9bb8" text-anchor="start" >short leg / stripe → GND</text>
-<text x="60" y="962" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="700" fill="#e6edf7" text-anchor="start" >0.1µF ceramic (104)</text>
-<text x="60" y="980" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="11.5" font-weight="600" fill="#8a9bb8" text-anchor="start" >no polarity</text>
+<text x="60" y="918" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="700" fill="#e6edf7" text-anchor="start" >1000µF 25 V electrolytic</text>
+<text x="60" y="936" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.6" font-weight="600" fill="#8a9bb8" text-anchor="start" >short leg / stripe → GND</text>
+<text x="60" y="962" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="700" fill="#e6edf7" text-anchor="start" >0.1µF ceramic (104)</text>
+<text x="60" y="980" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.6" font-weight="600" fill="#8a9bb8" text-anchor="start" >no polarity</text>
 <path d="M190 540 V420" fill="none" stroke="#ef4444" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <circle cx="190" cy="420" r="4" fill="#ef4444" filter="url(#glow)"/>
 <path d="M218 650 V880" fill="none" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
@@ -114,17 +114,17 @@
 <circle cx="420" cy="420" r="4" fill="#ef4444" filter="url(#glow)"/>
 <path d="M448 650 V880" fill="none" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <circle cx="448" cy="880" r="4" fill="#94a3b8" filter="url(#glow)"/>
-<rect x="170" y="540" width="160" height="110" rx="10" fill="url(#servo)" stroke="#60a5fa" stroke-width="1.5" filter="url(#shadow)"/><rect x="158" y="580" width="184" height="12" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1"/><circle cx="290" cy="568" r="14" fill="#e2e8f0"/><path d="M290 568 L244 534" stroke="#f8fafc" stroke-width="9" stroke-linecap="round"/><circle cx="290" cy="568" r="5" fill="#94a3b8"/><text x="250" y="618" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#fff" text-anchor="middle" >SERVO ON</text><text x="250" y="637" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="600" fill="#bfdbfe" text-anchor="middle" >MG90S</text>
-<rect x="400" y="540" width="160" height="110" rx="10" fill="url(#servo)" stroke="#60a5fa" stroke-width="1.5" filter="url(#shadow)"/><rect x="388" y="580" width="184" height="12" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1"/><circle cx="520" cy="568" r="14" fill="#e2e8f0"/><path d="M520 568 L474 534" stroke="#f8fafc" stroke-width="9" stroke-linecap="round"/><circle cx="520" cy="568" r="5" fill="#94a3b8"/><text x="480" y="618" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#fff" text-anchor="middle" >SERVO OFF</text><text x="480" y="637" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="600" fill="#bfdbfe" text-anchor="middle" >MG90S</text>
+<rect x="170" y="540" width="160" height="110" rx="10" fill="url(#servo)" stroke="#60a5fa" stroke-width="1.5" filter="url(#shadow)"/><rect x="158" y="580" width="184" height="12" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1"/><circle cx="290" cy="568" r="14" fill="#e2e8f0"/><path d="M290 568 L244 534" stroke="#f8fafc" stroke-width="9" stroke-linecap="round"/><circle cx="290" cy="568" r="5" fill="#94a3b8"/><text x="250" y="618" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#fff" text-anchor="middle" >SERVO ON</text><text x="250" y="637" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="600" fill="#bfdbfe" text-anchor="middle" >MG90S</text>
+<rect x="400" y="540" width="160" height="110" rx="10" fill="url(#servo)" stroke="#60a5fa" stroke-width="1.5" filter="url(#shadow)"/><rect x="388" y="580" width="184" height="12" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1"/><circle cx="520" cy="568" r="14" fill="#e2e8f0"/><path d="M520 568 L474 534" stroke="#f8fafc" stroke-width="9" stroke-linecap="round"/><circle cx="520" cy="568" r="5" fill="#94a3b8"/><text x="480" y="618" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#fff" text-anchor="middle" >SERVO OFF</text><text x="480" y="637" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="600" fill="#bfdbfe" text-anchor="middle" >MG90S</text>
 <path d="M530 650 V750 H1241 V606" fill="none" stroke="#facc15" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <path d="M298 650 V780 H441 A7 7 0 0 1 455 780 H1207 V757 A7 7 0 0 0 1207 743 V606" fill="none" stroke="#fb923c" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
-<rect x="803" y="743" width="34" height="14" rx="4" fill="#d6c09a" stroke="#8a7650"/><rect x="811" y="743" width="3.5" height="14" fill="#7a4a22"/><rect x="818" y="743" width="3.5" height="14" fill="#111"/><rect x="825" y="743" width="3.5" height="14" fill="#c81e1e"/><text x="820" y="737" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="600" fill="#8a9bb8" text-anchor="middle" >1k</text>
+<rect x="803" y="743" width="34" height="14" rx="4" fill="#d6c09a" stroke="#8a7650"/><rect x="811" y="743" width="3.5" height="14" fill="#7a4a22"/><rect x="818" y="743" width="3.5" height="14" fill="#111"/><rect x="825" y="743" width="3.5" height="14" fill="#c81e1e"/><text x="820" y="737" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13.0" font-weight="600" fill="#8a9bb8" text-anchor="middle" >1k</text>
 <rect x="763" y="773" width="34" height="14" rx="4" fill="#d6c09a" stroke="#8a7650"/><rect x="771" y="773" width="3.5" height="14" fill="#7a4a22"/><rect x="778" y="773" width="3.5" height="14" fill="#111"/><rect x="785" y="773" width="3.5" height="14" fill="#c81e1e"/>
-<text x="780" y="806" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11" font-weight="600" fill="#8a9bb8" text-anchor="middle" >1k</text>
+<text x="780" y="806" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13.0" font-weight="600" fill="#8a9bb8" text-anchor="middle" >1k</text>
 <path d="M560 300 V326 H1262" fill="none" stroke="#ef4444" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <path d="M600 300 V346 H1262" fill="none" stroke="#94a3b8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
-<text x="700" y="318" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="800" fill="#ef4444" text-anchor="start" >+5 V</text>
-<text x="700" y="364" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="800" fill="#94a3b8" text-anchor="start" >GND</text>
+<text x="700" y="318" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="800" fill="#ef4444" text-anchor="start" >+5 V</text>
+<text x="700" y="364" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="800" fill="#94a3b8" text-anchor="start" >GND</text>
 <path d="M935 326 V339 A7 7 0 0 1 935 353 V374" fill="none" stroke="#ef4444" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <circle cx="935" cy="326" r="4" fill="#ef4444" filter="url(#glow)"/>
 <path d="M969 346 V374" fill="none" stroke="#94a3b8" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
@@ -135,119 +135,119 @@
 <rect x="1176" y="172" width="180" height="84" rx="12" fill="#0b0f19" stroke="#334155" stroke-width="1.5" filter="url(#shadow)"/>
 <circle cx="1312" cy="204" r="22" fill="#111" stroke="#475569" stroke-width="2"/><circle cx="1312" cy="204" r="6" fill="#334155"/>
 <text x="1192" y="202" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#4ade80" text-anchor="start" >BUZZER</text>
-<text x="1192" y="220" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="600" fill="#8a9bb8" text-anchor="start" >module</text>
+<text x="1192" y="220" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="600" fill="#8a9bb8" text-anchor="start" >module</text>
 <rect x="1195" y="251" width="10" height="10" rx="2" fill="#d4b45a"/>
-<text x="1200" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#8a9bb8" text-anchor="middle" >VCC</text>
+<text x="1200" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#8a9bb8" text-anchor="middle" >VCC</text>
 <rect x="1235" y="251" width="10" height="10" rx="2" fill="#d4b45a"/>
-<text x="1240" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#8a9bb8" text-anchor="middle" >GND</text>
+<text x="1240" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#8a9bb8" text-anchor="middle" >GND</text>
 <rect x="1285" y="251" width="10" height="10" rx="2" fill="#d4b45a"/>
-<text x="1290" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#8a9bb8" text-anchor="middle" >SIG</text>
+<text x="1290" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#8a9bb8" text-anchor="middle" >SIG</text>
 <rect x="1325" y="251" width="10" height="10" rx="2" fill="#475569"/>
-<text x="1330" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >NC</text>
+<text x="1330" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >NC</text>
 <path d="M1200 256 V326" fill="none" stroke="#ef4444" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <circle cx="1200" cy="326" r="4" fill="#ef4444" filter="url(#glow)"/>
 <path d="M1240 256 V319 A7 7 0 0 1 1240 333 V346" fill="none" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <circle cx="1240" cy="346" r="4" fill="#94a3b8" filter="url(#glow)"/>
 <path d="M1290 256 V360 H1105 V374" fill="none" stroke="#4ade80" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
-<text x="1342" y="282" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="11" font-weight="600" fill="#55657f" text-anchor="start" >NC: not connected</text>
+<text x="1342" y="282" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.0" font-weight="600" fill="#55657f" text-anchor="start" >NC: not connected</text>
 <rect x="900" y="360" width="545" height="260" rx="14" fill="url(#pcb)" stroke="#334155" stroke-width="2" filter="url(#shadow)"/>
 <rect x="888" y="468" width="28" height="44" rx="6" fill="#9ca3af"/>
-<text x="930" y="494" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="11" font-weight="700" fill="#8a9bb8" text-anchor="start" >USB-C</text>
+<text x="930" y="494" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.0" font-weight="700" fill="#8a9bb8" text-anchor="start" >USB-C</text>
 <rect x="1188" y="414" width="230" height="150" rx="8" fill="#cbd5e1" stroke="#94a3b8"/>
 <rect x="1200" y="426" width="206" height="126" rx="4" fill="#e5e7eb"/>
 <text x="1303" y="482" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#334155" text-anchor="middle" >ESP-WROOM-32</text>
-<text x="1303" y="504" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12" font-weight="600" fill="#64748b" text-anchor="middle" >WiFi · BT</text>
+<text x="1303" y="504" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.2" font-weight="600" fill="#64748b" text-anchor="middle" >WiFi · BT</text>
 <text x="1060" y="470" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="20" font-weight="800" fill="#e6edf7" text-anchor="middle" >ESP32 DevKit</text>
-<text x="1060" y="494" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#8a9bb8" text-anchor="middle" >30-pin · ground floor</text>
+<text x="1060" y="494" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#8a9bb8" text-anchor="middle" >30-pin · ground floor</text>
 <circle cx="1000" cy="530" r="6" fill="#3b82f6" filter="url(#glow)"/>
-<text x="1014" y="535" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="11" font-weight="600" fill="#8a9bb8" text-anchor="start" >LED GPIO2</text>
+<text x="1014" y="535" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.0" font-weight="600" fill="#8a9bb8" text-anchor="start" >LED GPIO2</text>
 <rect x="930" y="369" width="10" height="10" rx="2" fill="#e2c25a"/>
-<text x="935" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#e6edf7" text-anchor="middle" >VN</text>
+<text x="935" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#e6edf7" text-anchor="middle" >VN</text>
 <rect x="964" y="369" width="10" height="10" rx="2" fill="#e2c25a"/>
-<text x="969" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#e6edf7" text-anchor="middle" >GND</text>
+<text x="969" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#e6edf7" text-anchor="middle" >GND</text>
 <rect x="998" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1003" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D13</text>
+<text x="1003" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D13</text>
 <rect x="1032" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1037" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D12</text>
+<text x="1037" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D12</text>
 <rect x="1066" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1071" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D14</text>
+<text x="1071" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D14</text>
 <rect x="1100" y="369" width="10" height="10" rx="2" fill="#e2c25a"/>
-<text x="1105" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#e6edf7" text-anchor="middle" >D27</text>
+<text x="1105" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#e6edf7" text-anchor="middle" >D27</text>
 <rect x="1134" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1139" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D26</text>
+<text x="1139" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D26</text>
 <rect x="1168" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1173" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D25</text>
+<text x="1173" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D25</text>
 <rect x="1202" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1207" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D33</text>
+<text x="1207" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D33</text>
 <rect x="1236" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1241" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D32</text>
+<text x="1241" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D32</text>
 <rect x="1270" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1275" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D35</text>
+<text x="1275" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D35</text>
 <rect x="1304" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1309" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D34</text>
+<text x="1309" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D34</text>
 <rect x="1338" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1343" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >VN</text>
+<text x="1343" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >VN</text>
 <rect x="1372" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1377" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >VP</text>
+<text x="1377" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >VP</text>
 <rect x="1406" y="369" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1411" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >EN</text>
+<text x="1411" y="394" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >EN</text>
 <rect x="930" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="935" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >3V3</text>
+<text x="935" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >3V3</text>
 <rect x="964" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="969" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >GND</text>
+<text x="969" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >GND</text>
 <rect x="998" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1003" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D15</text>
+<text x="1003" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D15</text>
 <rect x="1032" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1037" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D2</text>
+<text x="1037" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D2</text>
 <rect x="1066" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1071" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D4</text>
+<text x="1071" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D4</text>
 <rect x="1100" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1105" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >RX2</text>
+<text x="1105" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >RX2</text>
 <rect x="1134" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1139" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >TX2</text>
+<text x="1139" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >TX2</text>
 <rect x="1168" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1173" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D5</text>
+<text x="1173" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D5</text>
 <rect x="1202" y="601" width="10" height="10" rx="2" fill="#e2c25a"/>
-<text x="1207" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#e6edf7" text-anchor="middle" >D18</text>
+<text x="1207" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#e6edf7" text-anchor="middle" >D18</text>
 <rect x="1236" y="601" width="10" height="10" rx="2" fill="#e2c25a"/>
-<text x="1241" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#e6edf7" text-anchor="middle" >D19</text>
+<text x="1241" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#e6edf7" text-anchor="middle" >D19</text>
 <rect x="1270" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1275" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D21</text>
+<text x="1275" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D21</text>
 <rect x="1304" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1309" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >RX0</text>
+<text x="1309" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >RX0</text>
 <rect x="1338" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1343" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >TX0</text>
+<text x="1343" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >TX0</text>
 <rect x="1372" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1377" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D22</text>
+<text x="1377" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D22</text>
 <rect x="1406" y="601" width="10" height="10" rx="2" fill="#6b7280"/>
-<text x="1411" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#55657f" text-anchor="middle" >D23</text>
-<text x="935" y="410" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#fbbf24" text-anchor="middle" >= VIN</text>
+<text x="1411" y="594" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#55657f" text-anchor="middle" >D23</text>
+<text x="935" y="410" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#fbbf24" text-anchor="middle" >= VIN</text>
 <rect x="560" y="900" width="320" height="150" rx="16" fill="#0f172a" fill-opacity="0.88" stroke="#fbbf24" stroke-width="1.5" filter="url(#shadow)"/><text x="580" y="932" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#fbbf24" text-anchor="start" letter-spacing="1.5">PUMP STARTER</text>
 <rect x="586" y="946" width="120" height="84" rx="10" fill="#1f2937" stroke="#475569"/>
 <circle cx="620" cy="988" r="18" fill="#16a34a" stroke="#86efac" stroke-width="2" filter="url(#glow)"/>
 <circle cx="674" cy="988" r="18" fill="#dc2626" stroke="#fca5a5" stroke-width="2" filter="url(#glow)"/>
-<text x="620" y="1020" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="10" font-weight="800" fill="#e6edf7" text-anchor="middle" >ON</text>
-<text x="674" y="1020" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="10" font-weight="800" fill="#e6edf7" text-anchor="middle" >OFF</text>
-<text x="722" y="964" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="700" fill="#e6edf7" text-anchor="start" >Servo arm</text>
-<text x="722" y="984" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="600" fill="#8a9bb8" text-anchor="start" >rest 120°</text>
-<text x="722" y="1004" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="600" fill="#8a9bb8" text-anchor="start" >press 17°</text>
-<text x="722" y="1024" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="600" fill="#8a9bb8" text-anchor="start" >hold 800 ms</text>
+<text x="620" y="1020" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="800" fill="#e6edf7" text-anchor="middle" >ON</text>
+<text x="674" y="1020" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="800" fill="#e6edf7" text-anchor="middle" >OFF</text>
+<text x="722" y="964" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="700" fill="#e6edf7" text-anchor="start" >Servo arm</text>
+<text x="722" y="984" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="600" fill="#8a9bb8" text-anchor="start" >rest 120°</text>
+<text x="722" y="1004" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="600" fill="#8a9bb8" text-anchor="start" >press 17°</text>
+<text x="722" y="1024" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="600" fill="#8a9bb8" text-anchor="start" >hold 800 ms</text>
 <rect x="930" y="830" width="620" height="240" rx="16" fill="#0f172a" fill-opacity="0.88" stroke="#22d3ee" stroke-width="1.5" filter="url(#shadow)"/><text x="950" y="862" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#22d3ee" text-anchor="start" letter-spacing="1.5">NOTES</text>
 <line x1="952" y1="882" x2="974" y2="882" stroke="#ef4444" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
-<text x="980" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600" fill="#e6edf7" text-anchor="start" >+5 V</text>
-<line x1="1022.8" y1="882" x2="1044.8" y2="882" stroke="#94a3b8" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
-<text x="1050.8" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600" fill="#e6edf7" text-anchor="start" >GND</text>
-<line x1="1086.8999999999999" y1="882" x2="1108.8999999999999" y2="882" stroke="#fb923c" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
-<text x="1114.8999999999999" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600" fill="#e6edf7" text-anchor="start" >D18 → servo ON</text>
-<line x1="1224.6999999999998" y1="882" x2="1246.6999999999998" y2="882" stroke="#facc15" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
-<text x="1252.6999999999998" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600" fill="#e6edf7" text-anchor="start" >D19 → servo OFF</text>
-<line x1="1369.1999999999998" y1="882" x2="1391.1999999999998" y2="882" stroke="#4ade80" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
-<text x="1397.1999999999998" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="12.5" font-weight="600" fill="#e6edf7" text-anchor="start" >D27 → buzzer SIG</text>
-<text x="952" y="918" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#e6edf7" text-anchor="start" >• Servos have their own output (OUT A); ESP32 + buzzer use OUT B. Both GNDs are joined.</text>
-<text x="952" y="943" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#e6edf7" text-anchor="start" >• Only one servo is powered at a time; it goes limp after each press.</text>
-<text x="952" y="968" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#e6edf7" text-anchor="start" >• 1000µF + 0.1µF on the servo rail absorb the stall spike; 0.1µF also across VN–GND.</text>
-<text x="952" y="993" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#e6edf7" text-anchor="start" >• 1 kΩ in each servo signal protects the GPIO if a plug is reversed.</text>
-<text x="952" y="1018" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#e6edf7" text-anchor="start" >• Unplug the VN wire before connecting USB-C to upload code.</text>
-<text x="952" y="1043" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" font-weight="500" fill="#fbbf24" text-anchor="start" >• HW-131 is linear: for a stiff switch, an LM2596 buck (12 V → 5.5 V) is better.</text>
+<text x="980" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="600" fill="#e6edf7" text-anchor="start" >+5 V</text>
+<line x1="1035.6" y1="882" x2="1057.6" y2="882" stroke="#94a3b8" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
+<text x="1063.6" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="600" fill="#e6edf7" text-anchor="start" >GND</text>
+<line x1="1110.8" y1="882" x2="1132.8" y2="882" stroke="#fb923c" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
+<text x="1138.8" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="600" fill="#e6edf7" text-anchor="start" >D18 ON</text>
+<line x1="1211.2" y1="882" x2="1233.2" y2="882" stroke="#facc15" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
+<text x="1239.2" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="600" fill="#e6edf7" text-anchor="start" >D19 OFF</text>
+<line x1="1320.0" y1="882" x2="1342.0" y2="882" stroke="#4ade80" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
+<text x="1348.0" y="887" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="600" fill="#e6edf7" text-anchor="start" >D27 buzzer</text>
+<text x="952" y="918" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#e6edf7" text-anchor="start" >• Servos on OUT A, ESP32 + buzzer on OUT B; all GNDs joined.</text>
+<text x="952" y="943" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#e6edf7" text-anchor="start" >• One servo powered at a time; it goes limp after each press.</text>
+<text x="952" y="968" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#e6edf7" text-anchor="start" >• 1000µF + 0.1µF on the servo rail soak up the start spike.</text>
+<text x="952" y="993" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#e6edf7" text-anchor="start" >• 1 kΩ in each servo signal protects the GPIO.</text>
+<text x="952" y="1018" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#e6edf7" text-anchor="start" >• Unplug the VN wire before plugging in USB-C to upload.</text>
+<text x="952" y="1043" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#fbbf24" text-anchor="start" >• Stiff switch? Use an LM2596 buck (12 V → 5.5 V) for the servos.</text>
   <text x="1560" y="1100" text-anchor="end" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" fill="#55657f">AquaTank · ESP32 tank automation</text>
 </svg>

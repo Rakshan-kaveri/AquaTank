@@ -52,25 +52,25 @@
   <text x="56" y="70" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="34" font-weight="800" fill="url(#title)" letter-spacing="1">PUMP LOGIC · RUNS ON THE ESP32</text>
   <text x="58" y="102" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="17" fill="#8a9bb8">Decisions live on the ground controller, so the tank stays safe with the phone off</text>
   <rect x="60" y="140" width="240" height="160" rx="16" fill="#0f172a" fill-opacity="0.88" stroke="#22d3ee" stroke-width="1.5" filter="url(#shadow)"/><text x="80" y="172" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#22d3ee" text-anchor="start" letter-spacing="1.5">SENSOR</text>
-<text x="80" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >15 pings / 1.5 s</text>
-<text x="80" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >median ± 3 cm</text>
-<text x="80" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >interrupt-timed echo</text>
+<text x="80" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >15 pings / 1.5 s</text>
+<text x="80" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >median ± 3 cm</text>
+<text x="80" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >interrupt-timed echo</text>
 <rect x="370" y="140" width="240" height="160" rx="16" fill="#0f172a" fill-opacity="0.88" stroke="#a78bfa" stroke-width="1.5" filter="url(#shadow)"/><text x="390" y="172" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#a78bfa" text-anchor="start" letter-spacing="1.5">TRUST CHECK</text>
-<text x="390" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >fresh &lt; 60 s</text>
-<text x="390" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >state = ok</text>
-<text x="390" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >25–175 cm plausible</text>
+<text x="390" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >fresh &lt; 60 s</text>
+<text x="390" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >state = ok</text>
+<text x="390" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >25–175 cm plausible</text>
 <rect x="680" y="140" width="240" height="160" rx="16" fill="#0f172a" fill-opacity="0.88" stroke="#fbbf24" stroke-width="1.5" filter="url(#shadow)"/><text x="700" y="172" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#fbbf24" text-anchor="start" letter-spacing="1.5">DECIDE</text>
-<text x="700" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >auto · manual</text>
-<text x="700" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >schedules · quiet hrs</text>
-<text x="700" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >safety limits</text>
+<text x="700" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >auto · manual</text>
+<text x="700" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >schedules · quiet hrs</text>
+<text x="700" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >safety limits</text>
 <rect x="990" y="140" width="240" height="160" rx="16" fill="#0f172a" fill-opacity="0.88" stroke="#34d399" stroke-width="1.5" filter="url(#shadow)"/><text x="1010" y="172" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#34d399" text-anchor="start" letter-spacing="1.5">SERVO QUEUE</text>
-<text x="1010" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >one servo at a time</text>
-<text x="1010" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >120° → 17° → 120°</text>
-<text x="1010" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >detach · then tune</text>
+<text x="1010" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >one servo at a time</text>
+<text x="1010" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >120° → 17° → 120°</text>
+<text x="1010" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >detach · then tune</text>
 <rect x="1300" y="140" width="240" height="160" rx="16" fill="#0f172a" fill-opacity="0.88" stroke="#f43f5e" stroke-width="1.5" filter="url(#shadow)"/><text x="1320" y="172" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="800" fill="#f43f5e" text-anchor="start" letter-spacing="1.5">STARTER</text>
-<text x="1320" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >ON / OFF buttons</text>
-<text x="1320" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >1 HP pump</text>
-<text x="1320" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="500" fill="#e6edf7" text-anchor="start" >water ↑ to tank</text>
+<text x="1320" y="205" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >ON / OFF buttons</text>
+<text x="1320" y="231" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >1 HP pump</text>
+<text x="1320" y="257" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="500" fill="#e6edf7" text-anchor="start" >water ↑ to tank</text>
 <line x1="306" y1="220" x2="364" y2="220" stroke="#8a9bb8" stroke-width="3" marker-end="url(#arr)"/>
 <line x1="616" y1="220" x2="674" y2="220" stroke="#8a9bb8" stroke-width="3" marker-end="url(#arr)"/>
 <line x1="926" y1="220" x2="984" y2="220" stroke="#8a9bb8" stroke-width="3" marker-end="url(#arr)"/>
@@ -106,6 +106,6 @@
 <text x="1082" y="794" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="17" font-weight="500" fill="#e6edf7" text-anchor="start" >→ tracked as ON</text>
 <text x="1082" y="832" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16" font-weight="700" fill="#f472b6" text-anchor="start" >so it still stops at full</text>
 <text x="800" y="960" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16" font-weight="600" fill="#8a9bb8" text-anchor="middle" >Every limit is editable in the app — the sensor can misread, so nothing switches on a single reading.</text>
-<text x="800" y="988" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14" font-weight="600" fill="#55657f" text-anchor="middle" >After any reboot the controller presses OFF once, because it can't know the starter's real state.</text>
+<text x="800" y="988" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="16.5" font-weight="600" fill="#55657f" text-anchor="middle" >After any reboot the controller presses OFF once, because it can't know the starter's real state.</text>
   <text x="1560" y="1010" text-anchor="end" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" fill="#55657f">AquaTank · ESP32 tank automation</text>
 </svg>
