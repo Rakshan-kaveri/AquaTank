@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rakshan.aquatank.data.AppSettings
 import com.rakshan.aquatank.data.ControllerConfig
+import com.rakshan.aquatank.data.ControllerError
 import com.rakshan.aquatank.data.ControllerLogEntry
 import com.rakshan.aquatank.data.DemoPumpDevice
 import com.rakshan.aquatank.data.DeviceStatus
@@ -19,7 +20,10 @@ import com.rakshan.aquatank.data.Reminder
 import com.rakshan.aquatank.data.SensorState
 import com.rakshan.aquatank.data.SettingsStore
 import com.rakshan.aquatank.data.StartResult
-import com.rakshan.aquatank.data.WifiMonitor
+import com.rakshan.aquatank.data.NetInfo
+import com.rakshan.aquatank.data.NetworkMonitor
+import com.rakshan.aquatank.data.Route
+import com.rakshan.aquatank.data.Ipv4
 import com.rakshan.aquatank.data.levelPctFor
 import com.rakshan.aquatank.data.newId
 import com.rakshan.aquatank.system.Notifier
@@ -32,7 +36,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+
+/**
+ * A countdown the controller reported ([sec] left at [atMs]). The app counts it down by itself
+ * between polls so it ticks once a second instead of jumping by the poll interval.
+ */
+data class Tick(val sec: Long, val atMs: Long) {
+    fun left(now: Long): Long = (sec - (now - atMs) / 1000).coerceAtLeast(0)
+}
 
 /** The confirmation the controller asked for before starting the pump. */
 data class StartPrompt(val kind: String, val message: String, val maxMinutes: Int)
@@ -42,12 +56,20 @@ data class UiState(
     val settingsLoaded: Boolean = false,
     val status: DeviceStatus? = null,
     val deviceOnline: Boolean = false,
-    val onWifi: Boolean = false,
+    val net: NetInfo = NetInfo(),
+    /** How the controller is reached right now ("Home Wi-Fi", "Tailscale"), null until connected. */
+    val via: String? = null,
     val lastSeenMs: Long = 0L,
     val busy: Boolean = false,
     val history: List<LevelPoint> = emptyList(),
     val events: List<LogEvent> = emptyList(),
     val offlineReason: String? = null,
+    val offlineHint: String? = null,
+    // countdowns, smoothed between polls
+    val pendingPrefix: String? = null,
+    val pendingTick: Tick? = null,
+    val forcedTick: Tick? = null,
+    val scheduleTick: Tick? = null,
     val message: String? = null,
     val startPrompt: StartPrompt? = null,
     // controller settings
@@ -64,6 +86,12 @@ data class UiState(
     val controllerLog: List<ControllerLogEntry> = emptyList(),
     val logLoading: Boolean = false,
 ) {
+    val onWifi: Boolean get() = net.wifi
+    val route: Route get() = net.routeTo(settings.deviceIp)
+
+    /** How long without a reply before the "Controller online" chip shows its age. */
+    val staleAfterMs: Long get() = if (via == "Home Wi-Fi") 7_000 else 12_000
+
     val hasData: Boolean get() = status?.levelPct != null
     val level: Float get() = status?.levelPct ?: 0f
     val pumpOn: Boolean get() = status?.pumpOn == true
@@ -94,6 +122,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var device: PumpDevice = demo
     private val pollLock = Mutex()
     private val eventSeq = AtomicLong(0)
+    private val netMonitor = NetworkMonitor(app)
+
+    /** "host|network" the controller was last confirmed at; null means check again with /api/hello. */
+    @Volatile private var verifiedFor: String? = null
+    @Volatile private var failures = 0
+    /** Bumped on every network change so answers from the old network are thrown away. */
+    private val netGen = AtomicLong(0)
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -107,8 +142,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val p = prev
                 if (p == null || p.demoMode != s.demoMode || p.deviceIp != s.deviceIp) {
                     device = if (s.demoMode || s.deviceIp.isBlank()) demo else HttpPumpDevice(s.deviceIp)
+                    verifiedFor = null
+                    failures = 0
+                    netGen.incrementAndGet()
                     _state.update {
-                        it.copy(deviceOnline = false, status = null, history = emptyList(), config = null, controllerLog = emptyList())
+                        it.copy(
+                            deviceOnline = false, status = null, history = emptyList(), config = null,
+                            controllerLog = emptyList(), via = null, pendingTick = null, forcedTick = null, scheduleTick = null,
+                        )
                     }
                     if (p != null) {
                         log(
@@ -122,17 +163,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 prev = s
                 _state.update { it.copy(settings = s, settingsLoaded = true) }
-                if (p == null) refresh()
+                if (p == null || p.demoMode != s.demoMode || p.deviceIp != s.deviceIp) {
+                    viewModelScope.launch { refresh(wait = true) }
+                }
             }
         }
 
         viewModelScope.launch {
-            WifiMonitor(app).onWifi.collect { w -> _state.update { it.copy(onWifi = w) } }
+            netMonitor.flow.collect { n ->
+                val old = _state.value.net
+                _state.update { it.copy(net = n) }
+                if (old != n) {
+                    // Wi-Fi <-> mobile data, Tailscale on/off...: confirm the controller again on the new route.
+                    netGen.incrementAndGet()
+                    verifiedFor = null
+                    failures = 0
+                    viewModelScope.launch {
+                        delay(500) // let the new network settle
+                        refresh(wait = true)
+                    }
+                }
+            }
         }
 
         viewModelScope.launch {
             while (isActive) {
-                delay(POLL_MS)
+                delay(pollDelayMs())
                 refresh()
             }
         }
@@ -140,39 +196,164 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- polling
 
-    private suspend fun refresh() {
-        if (!pollLock.tryLock()) return
+    private fun pollDelayMs(): Long {
+        val st = _state.value
+        return when {
+            st.settings.demoMode -> POLL_MS
+            st.route == Route.HOME_WIFI -> POLL_MS
+            st.route == Route.NONE -> 5_000
+            else -> REMOTE_POLL_MS
+        }
+    }
+
+    /** Polls the controller. [wait] queues behind a poll in progress instead of skipping. */
+    private suspend fun refresh(wait: Boolean = false) {
+        if (wait) pollLock.lock() else if (!pollLock.tryLock()) return
         try {
-            val before = _state.value
-            if (!before.settingsLoaded) return
-            val s = before.settings
-            if (!s.demoMode && s.deviceIp.isBlank()) {
-                goOffline("Set up the controller in Settings")
-                return
-            }
-            if (!s.demoMode && !before.onWifi) {
-                goOffline("Connect to your home Wi-Fi")
-                return
-            }
-            val st = try {
-                device.status()
-            } catch (e: Exception) {
-                goOffline("Controller not responding")
-                return
-            }
-            onStatus(st, before)
-            if (_state.value.config == null && !_state.value.configLoading) loadConfig()
+            poll()
         } finally {
             pollLock.unlock()
         }
     }
 
-    private fun onStatus(st: DeviceStatus, before: UiState) {
+    private sealed interface Connect {
+        data class Ok(val transport: HttpPumpDevice.Transport, val via: String) : Connect
+        data object WrongDevice : Connect
+        data object NoAnswer : Connect
+    }
+
+    /**
+     * Finds a way to the controller on the current network and checks it really is the controller.
+     * On the home Wi-Fi it tries the Wi-Fi directly first (works even if the router has no internet),
+     * then lets Android route it (through Tailscale when it's on).
+     */
+    private suspend fun connect(dev: HttpPumpDevice, net: NetInfo): Connect {
+        val route = net.routeTo(dev.host)
+        val tries = buildList {
+            net.homeSubnetFor(dev.host)?.let { add(HttpPumpDevice.Transport(it.network, 3000, 4000) to "Home Wi-Fi") }
+            val remote = route != Route.HOME_WIFI
+            add(
+                HttpPumpDevice.Transport(null, if (remote) 6000 else 3000, if (remote) 8000 else 4000) to when {
+                    route == Route.HOME_WIFI && !net.vpn -> "Home Wi-Fi"
+                    net.vpn -> net.vpnName
+                    else -> "Internet"
+                }
+            )
+        }
+        var somethingElse = false
+        for ((t, via) in tries) {
+            when (dev.probe(t)) {
+                HttpPumpDevice.Probe.CONTROLLER -> return Connect.Ok(t, via)
+                HttpPumpDevice.Probe.OTHER_DEVICE -> somethingElse = true
+                HttpPumpDevice.Probe.NO_ANSWER -> Unit
+            }
+        }
+        return if (somethingElse) Connect.WrongDevice else Connect.NoAnswer
+    }
+
+    private fun homeRange(host: String): String =
+        if (Ipv4.isValid(host)) host.substringBeforeLast('.') + ".0/24" else "your home network"
+
+    private fun unreachable(route: Route, net: NetInfo, host: String): Pair<String, String> = when (route) {
+        Route.NONE -> "No internet connection" to "Turn on Wi-Fi or mobile data."
+        Route.HOME_WIFI -> "Controller not responding" to
+            "Your phone is on the home Wi-Fi but the controller at $host didn't answer. Check that it has power and is on the Wi-Fi."
+        Route.VPN -> "Can't reach home through ${net.vpnName}" to
+            "Check that ${net.vpnName} is connected and that the Tailscale device at home is on and shares " +
+            "${homeRange(host)} as a subnet route (approved in the Tailscale admin console). An exit node alone " +
+            "only carries internet traffic. If that's all set, the controller may be off."
+        Route.OTHER_WIFI, Route.MOBILE -> "You're away from home" to
+            "Turn on Tailscale on this phone to reach the controller from anywhere. A Tailscale device at home " +
+            "must share ${homeRange(host)} as a subnet route."
+    }
+
+    private suspend fun poll() {
+        val before = _state.value
+        if (!before.settingsLoaded) return
+        val s = before.settings
+
+        if (s.demoMode) {
+            val st = runCatching { demo.status() }.getOrNull() ?: return
+            failures = 0
+            onStatus(st, before, "Demo")
+            if (_state.value.config == null && !_state.value.configLoading) loadConfig()
+            return
+        }
+        if (s.deviceIp.isBlank()) {
+            goOffline("Set up the controller in Settings", "Use Find controller automatically while the phone is on the home Wi-Fi.")
+            return
+        }
+        val dev = device as? HttpPumpDevice ?: return
+        val net = before.net
+        val route = net.routeTo(dev.host)
+        if (route == Route.NONE) {
+            val (t, h) = unreachable(route, net, dev.host)
+            goOffline(t, h)
+            return
+        }
+
+        val gen = netGen.get()
+        val key = dev.host + "|" + net.hashCode()
+        var via = before.via
+        if (verifiedFor != key) {
+            val c = connect(dev, net)
+            if (gen != netGen.get()) return // the network changed meanwhile; the next poll redoes this
+            when (c) {
+                is Connect.Ok -> {
+                    dev.transport = c.transport
+                    verifiedFor = key
+                    via = c.via
+                }
+                Connect.WrongDevice -> {
+                    goOffline(
+                        "A different device answered at ${dev.host}",
+                        "This Wi-Fi uses the same addresses as your home network, so the app can't reach home through it. " +
+                            if (net.vpn) "Turn off Wi-Fi so the app goes through ${net.vpnName}." else "Use mobile data with Tailscale on."
+                    )
+                    return
+                }
+                Connect.NoAnswer -> {
+                    val (t, h) = unreachable(route, net, dev.host)
+                    goOffline(t, h)
+                    return
+                }
+            }
+        }
+
+        val st = try {
+            dev.status()
+        } catch (e: Exception) {
+            if (gen != netGen.get()) return
+            failures++
+            // One lost reply over Tailscale is normal: only give up after two in a row.
+            if (failures >= 2 || !before.deviceOnline) {
+                verifiedFor = null
+                val (t, h) = unreachable(route, net, dev.host)
+                goOffline(t, h)
+            }
+            return
+        }
+        if (gen != netGen.get()) return
+        failures = 0
+        onStatus(st, before, via)
+        if (_state.value.config == null && !_state.value.configLoading) loadConfig()
+    }
+
+    /** Keeps the running countdown if the new value agrees with it, so the display never jumps. */
+    private fun smooth(prev: Tick?, sec: Long, now: Long): Tick? {
+        if (sec <= 0) return null
+        if (prev != null && abs(prev.left(now) - sec) <= 1) return prev
+        return Tick(sec, now)
+    }
+
+    private fun onStatus(st: DeviceStatus, before: UiState, via: String?) {
         val s = before.settings
         val now = System.currentTimeMillis()
         val old = before.status
 
-        if (!before.deviceOnline) log(if (s.demoMode) "Demo controller online" else "Controller online", EventKind.INFO)
+        if (!before.deviceOnline) {
+            log(if (s.demoMode) "Demo controller online" else "Controller online" + (via?.let { " via $it" } ?: ""), EventKind.INFO)
+        }
 
         if (old != null) {
             if (old.pumpOn != st.pumpOn) {
@@ -200,21 +381,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val history = st.levelPct?.let { (before.history + LevelPoint(now, it)).takeLast(MAX_HISTORY) } ?: before.history
+        val m = PENDING_RE.matchEntire(st.pending.trim())
+        val pendingPrefix = m?.groupValues?.get(1)
+        val pendingTick = m?.let {
+            smooth(before.pendingTick.takeIf { before.pendingPrefix == pendingPrefix }, it.groupValues[2].toLong(), now)
+        }
         _state.update {
             it.copy(
                 status = st,
                 deviceOnline = true,
                 lastSeenMs = now,
+                via = via,
                 history = history,
                 offlineReason = null,
+                offlineHint = null,
+                pendingPrefix = pendingPrefix,
+                pendingTick = pendingTick,
+                forcedTick = smooth(before.forcedTick, st.forcedLeftS, now),
+                scheduleTick = smooth(before.scheduleTick, st.scheduleLeftS, now),
             )
         }
     }
 
-    private fun goOffline(reason: String) {
+    private fun goOffline(reason: String, hint: String? = null) {
         val wasOnline = _state.value.deviceOnline
-        _state.update { it.copy(deviceOnline = false, offlineReason = reason) }
+        _state.update {
+            it.copy(
+                deviceOnline = false, offlineReason = reason, offlineHint = hint, via = null,
+                pendingTick = null, forcedTick = null, scheduleTick = null,
+            )
+        }
         if (wasOnline) log("Controller offline: $reason", EventKind.ERROR)
+    }
+
+    /** A short, human message for a failed request. */
+    private fun friendly(e: Throwable, command: Boolean = false): String = when (e) {
+        is ControllerError -> e.message ?: "The controller refused"
+        is SocketTimeoutException -> if (command) {
+            "No reply from the controller. The command may still have reached it — wait for the status to update before trying again."
+        } else {
+            "No reply from the controller"
+        }
+        else -> "Couldn't reach the controller"
     }
 
     // ---------------------------------------------------------------- pump actions
@@ -235,8 +443,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         is StartResult.NeedConfirm -> _state.update { it.copy(startPrompt = StartPrompt(r.kind, r.message, r.maxMinutes)) }
                     }
                 }
-                .onFailure { e -> toast(e.message ?: "Couldn't reach the controller") }
-            refresh()
+                .onFailure { e -> toast(friendly(e, command = true)) }
+            refresh(wait = true)
             _state.update { it.copy(busy = false) }
         }
     }
@@ -247,8 +455,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { device.start(force = true, minutes = minutes) }
                 .onSuccess { toast("Starting the pump…") }
-                .onFailure { e -> toast(e.message ?: "Couldn't reach the controller") }
-            refresh()
+                .onFailure { e -> toast(friendly(e, command = true)) }
+            refresh(wait = true)
             _state.update { it.copy(busy = false) }
         }
     }
@@ -264,8 +472,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { device.stop() }
                 .onSuccess { toast("Stopping the pump…") }
-                .onFailure { e -> toast(e.message ?: "Couldn't reach the controller") }
-            refresh()
+                .onFailure { e -> toast(friendly(e, command = true)) }
+            refresh(wait = true)
             _state.update { it.copy(busy = false) }
         }
     }
@@ -280,8 +488,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     log(if (auto) "Automatic mode ON" else "Automatic mode OFF", EventKind.INFO)
                     _state.update { st -> st.copy(config = st.config?.copy(autoEnabled = auto)) }
                 }
-                .onFailure { toast("Couldn't reach the controller") }
-            refresh()
+                .onFailure { e -> toast(friendly(e, command = true)) }
+            refresh(wait = true)
         }
     }
 
@@ -295,8 +503,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { block() }
                 .onSuccess { toast(okText) }
-                .onFailure { e -> toast(e.message ?: "Couldn't reach the controller") }
-            refresh()
+                .onFailure { e -> toast(friendly(e, command = true)) }
+            refresh(wait = true)
         }
     }
 
@@ -307,7 +515,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { device.getConfig() }
                 .onSuccess { c -> _state.update { it.copy(config = c, configLoading = false) } }
-                .onFailure { e -> _state.update { it.copy(configLoading = false, configError = e.message ?: "Couldn't load settings") } }
+                .onFailure { e -> _state.update { it.copy(configLoading = false, configError = friendly(e)) } }
         }
     }
 
@@ -325,8 +533,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     toast(okText)
                     log("Controller settings updated", EventKind.INFO)
                 }
-                .onFailure { e -> _state.update { it.copy(savingConfig = false, configError = e.message ?: "Save failed") } }
-            refresh()
+                .onFailure { e -> _state.update { it.copy(savingConfig = false, configError = friendly(e, command = true)) } }
+            refresh(wait = true)
         }
     }
 
@@ -334,7 +542,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { device.resetConfig() }
                 .onSuccess { toast("Controller settings reset"); loadConfig() }
-                .onFailure { e -> toast(e.message ?: "Couldn't reach the controller") }
+                .onFailure { e -> toast(friendly(e, command = true)) }
         }
     }
 
@@ -390,29 +598,50 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteReminder(id: Long) = updateSettings { s -> s.copy(reminders = s.reminders.filterNot { it.id == id }) }
 
     fun testConnection(ip: String) {
+        val addr = ip.trim()
+        if (addr.isBlank()) return
         _state.update { it.copy(testing = true, testResult = null) }
         viewModelScope.launch {
-            val ok = HttpPumpDevice.isController(ip.trim(), timeoutMs = 2500)
-            val text = if (ok) "✓ Found the AquaTank controller at $ip" else "✗ No controller answered at $ip"
+            val net = _state.value.net
+            val dev = HttpPumpDevice(addr)
+            val text = when (val c = connect(dev, net)) {
+                is Connect.Ok -> "✓ Found the AquaTank controller at ${dev.host} via ${c.via}"
+                Connect.WrongDevice -> "✗ Something answered at ${dev.host}, but it isn't the AquaTank controller"
+                Connect.NoAnswer -> "✗ " + unreachable(net.routeTo(dev.host), net, dev.host).let { (t, h) -> "$t. $h" }
+            }
             _state.update { it.copy(testing = false, testResult = text) }
         }
     }
 
-    /** Scans the home Wi-Fi for the controller and saves its address. */
+    /** Searches the home Wi-Fi (or the home network through Tailscale) and saves the address. */
     fun findController() {
         if (_state.value.scanning) return
+        val net = _state.value.net
+        if (!net.wifi && !net.vpn) {
+            _state.update { it.copy(testResult = "✗ Connect to the home Wi-Fi, or turn on Tailscale, and try again.") }
+            return
+        }
         _state.update { it.copy(scanning = true, scanProgress = 0, testResult = null) }
         viewModelScope.launch {
-            val ip = runCatching {
-                Discovery.find(ctx) { p -> _state.update { it.copy(scanProgress = p) } }
+            val found = runCatching {
+                Discovery.find(net, _state.value.settings.deviceIp) { p -> _state.update { it.copy(scanProgress = p) } }
             }.getOrNull()
-            if (ip != null) {
-                store.update { it.copy(deviceIp = ip, demoMode = false) }
-                _state.update { it.copy(scanning = false, testResult = "✓ Found the controller at $ip — saved") }
+            if (found != null) {
+                store.update { it.copy(deviceIp = found.ip, demoMode = false) }
+                verifiedFor = null
+                val via = if (found.viaVpn) net.vpnName else "Wi-Fi"
+                _state.update { it.copy(scanning = false, testResult = "✓ Found the controller at ${found.ip} via $via — saved") }
+                refresh(wait = true)
             } else {
-                _state.update {
-                    it.copy(scanning = false, testResult = "✗ Not found. Is the phone on the home Wi-Fi and the controller powered?")
+                val text = when {
+                    net.wifi && net.wifiSubnets.isNotEmpty() && !net.vpn ->
+                        "✗ Not found on this Wi-Fi. Is the controller powered, and is this the home Wi-Fi?"
+                    net.vpn && net.wifiSubnets.isEmpty() ->
+                        "✗ Not found through ${net.vpnName}. The Tailscale device at home must share the home network as a subnet route."
+                    else ->
+                        "✗ Not found. On the home Wi-Fi, check the controller has power; away from home, check the Tailscale subnet route."
                 }
+                _state.update { it.copy(scanning = false, testResult = text) }
             }
         }
     }
@@ -424,7 +653,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { device.controllerLog() }
                 .onSuccess { l -> _state.update { it.copy(controllerLog = l, logLoading = false) } }
-                .onFailure { _state.update { it.copy(logLoading = false) }; toast("Couldn't load the controller log") }
+                .onFailure { e -> _state.update { it.copy(logLoading = false) }; toast("Couldn't load the controller log: " + friendly(e)) }
         }
     }
 
@@ -455,6 +684,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val POLL_MS = 2000L
+        const val REMOTE_POLL_MS = 3000L
+
+        /** "Starting (low) in 12 s" -> "Starting (low) in " + 12 */
+        private val PENDING_RE = Regex("""^(.*\D)(\d+)\s*s$""")
         const val MAX_HISTORY = 300 // ~10 minutes at 2 s
     }
 }

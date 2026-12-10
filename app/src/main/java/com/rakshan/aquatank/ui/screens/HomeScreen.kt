@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rakshan.aquatank.MainViewModel
 import com.rakshan.aquatank.UiState
+import com.rakshan.aquatank.data.Route
 import com.rakshan.aquatank.data.SensorState
 import com.rakshan.aquatank.data.ThemeMode
 import com.rakshan.aquatank.data.formatDuration
@@ -116,7 +119,8 @@ fun HomeScreen(state: UiState, vm: MainViewModel, isDark: Boolean) {
                 icon = Icons.Rounded.CloudOff,
                 color = MaterialTheme.colorScheme.error,
                 title = state.offlineReason ?: "",
-                text = "The app talks to the controller over your home Wi-Fi. Turn on Demo mode in Settings to try it anywhere."
+                text = state.offlineHint
+                    ?: "The app talks to the controller over your home Wi-Fi, or through Tailscale when you're away."
             )
         }
 
@@ -198,17 +202,34 @@ private fun StatusRow(state: UiState, now: Long) {
     val bad = MaterialTheme.colorScheme.error
     val neutral = MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        StatusChip(
-            if (state.onWifi) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-            if (state.onWifi) "Wi-Fi" else "No Wi-Fi",
-            if (state.onWifi) good else bad
-        )
-        val seenSec = if (state.lastSeenMs > 0) ((now - state.lastSeenMs) / 1000).coerceAtLeast(0) else 0
+        // How the phone reaches the controller
+        val net = state.net
+        when {
+            state.settings.demoMode -> StatusChip(Icons.Rounded.Science, "Demo mode", neutral)
+            state.deviceOnline && state.via == "Home Wi-Fi" -> StatusChip(Icons.Rounded.Wifi, "Home Wi-Fi", good)
+            state.deviceOnline && state.via != null -> StatusChip(Icons.Rounded.VpnLock, "Remote · ${state.via}", good)
+            !net.connected -> StatusChip(Icons.Rounded.CloudOff, "No internet", bad)
+            state.route == Route.HOME_WIFI -> StatusChip(Icons.Rounded.Wifi, "Wi-Fi", neutral)
+            net.vpn -> StatusChip(Icons.Rounded.VpnLock, net.vpnName, neutral)
+            net.wifi -> StatusChip(Icons.Rounded.WifiOff, "Other Wi-Fi", bad)
+            else -> StatusChip(Icons.Rounded.SignalCellularAlt, "Mobile data", bad)
+        }
+        // Steady "online" while replies keep coming; the age only shows once replies are late.
+        val ageMs = if (state.lastSeenMs > 0) (now - state.lastSeenMs).coerceAtLeast(0) else 0
+        val late = state.deviceOnline && ageMs > state.staleAfterMs
         StatusChip(
             Icons.Rounded.Router,
-            if (state.deviceOnline) "Controller · ${seenSec}s ago" else "Controller offline",
-            if (state.deviceOnline) good else bad,
-            pulse = state.deviceOnline
+            when {
+                !state.deviceOnline -> "Controller offline"
+                late -> "Controller · no reply for ${ageMs / 1000}s"
+                else -> "Controller online"
+            },
+            when {
+                !state.deviceOnline -> bad
+                late -> Color(0xFFF59E0B)
+                else -> good
+            },
+            pulse = state.deviceOnline && !late
         )
         val st = state.status
         val sensorOk = state.deviceOnline && st != null && st.sensorOnline && st.usable
@@ -379,11 +400,15 @@ private fun ControlCard(state: UiState, vm: MainViewModel) {
             if (pressing) {
                 Text("Pressing the switch…", style = MaterialTheme.typography.labelLarge, color = Color(0xFFF59E0B))
             }
+            // Counted down on the phone between polls so they tick once a second.
+            val tickNow = rememberNow(250L)
             if (st != null && st.forced) {
-                Pill(Icons.Rounded.HourglassTop, "Forced run · stops in ${secondsText(st.forcedLeftS)}", MaterialTheme.colorScheme.error)
+                val left = state.forcedTick?.left(tickNow) ?: st.forcedLeftS
+                Pill(Icons.Rounded.HourglassTop, "Forced run · stops in ${secondsText(left)}", MaterialTheme.colorScheme.error)
             }
             if (st != null && st.scheduleLeftS > 0) {
-                Pill(Icons.Rounded.Schedule, "Scheduled run · stops in ${secondsText(st.scheduleLeftS)}", MaterialTheme.colorScheme.primary)
+                val left = state.scheduleTick?.left(tickNow) ?: st.scheduleLeftS
+                Pill(Icons.Rounded.Schedule, "Scheduled run · stops in ${secondsText(left)}", MaterialTheme.colorScheme.primary)
             }
 
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -414,7 +439,10 @@ private fun ControlCard(state: UiState, vm: MainViewModel) {
             )
 
             if (st != null && st.pending.isNotBlank()) {
-                Pill(Icons.Rounded.HourglassTop, st.pending, Color(0xFFF59E0B))
+                val tick = state.pendingTick
+                val prefix = state.pendingPrefix
+                val text = if (tick != null && prefix != null) "$prefix${tick.left(tickNow).coerceAtLeast(1)} s" else st.pending
+                Pill(Icons.Rounded.HourglassTop, text, Color(0xFFF59E0B))
             }
             if (st?.quietNow == true) {
                 val c = state.config

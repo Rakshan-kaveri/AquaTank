@@ -37,11 +37,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.rakshan.aquatank.MainViewModel
 import com.rakshan.aquatank.UiState
 import com.rakshan.aquatank.data.ControllerConfig
+import com.rakshan.aquatank.data.Ipv4
+import com.rakshan.aquatank.data.Route
 import com.rakshan.aquatank.data.ThemeMode
 import com.rakshan.aquatank.data.levelPctFor
 import com.rakshan.aquatank.ui.components.ScreenTitle
@@ -146,26 +149,39 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
             ) {
                 Icon(Icons.Rounded.Search, null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (state.scanning) "Searching your Wi-Fi… ${state.scanProgress}%" else "Find controller automatically")
+                Text(
+                    when {
+                        !state.scanning -> "Find controller automatically"
+                        state.net.wifiSubnets.isNotEmpty() -> "Searching your Wi-Fi… ${state.scanProgress}%"
+                        else -> "Searching through ${state.net.vpnName}… ${state.scanProgress}%"
+                    }
+                )
             }
             if (state.scanning) LinearProgressIndicator(progress = { state.scanProgress / 100f }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 value = ip,
                 onValueChange = { ip = it.trim() },
                 label = { Text("Controller address") },
-                placeholder = { Text("192.168.1.50") },
+                placeholder = { Text("192.168.1.200") },
+                isError = ip.isNotBlank() && !isPlausibleAddress(ip),
+                supportingText = if (ip.isNotBlank() && !isPlausibleAddress(ip)) {
+                    { Text("Enter an IP address like 192.168.1.200") }
+                } else null,
                 singleLine = true,
                 enabled = !s.demoMode,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { vm.testConnection(ip) }, enabled = !state.testing && ip.isNotBlank() && !s.demoMode) {
+                OutlinedButton(
+                    onClick = { vm.testConnection(ip) },
+                    enabled = !state.testing && ip.isNotBlank() && isPlausibleAddress(ip) && !s.demoMode
+                ) {
                     Text(if (state.testing) "Testing…" else "Test")
                 }
                 Button(
-                    onClick = { vm.updateSettings { it.copy(deviceIp = ip) } },
-                    enabled = ip.isNotBlank() && ip != s.deviceIp
+                    onClick = { vm.updateSettings { it.copy(deviceIp = Ipv4.host(ip).ifBlank { ip }) } },
+                    enabled = ip.isNotBlank() && isPlausibleAddress(ip) && ip != s.deviceIp
                 ) { Text("Save address") }
             }
             state.testResult?.let {
@@ -175,8 +191,25 @@ fun SettingsScreen(state: UiState, vm: MainViewModel) {
                     color = if (it.startsWith("✓")) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
                 )
             }
+            if (!s.demoMode) {
+                val net = state.net
+                val now = when {
+                    state.deviceOnline && state.via == "Home Wi-Fi" -> "Connected directly over the home Wi-Fi."
+                    state.deviceOnline && state.via != null -> "Connected from outside through ${state.via}."
+                    !net.connected -> "This phone has no network right now."
+                    state.route == Route.HOME_WIFI -> "On the home Wi-Fi, but the controller isn't answering."
+                    net.vpn -> "${net.vpnName} is on, but the controller can't be reached through it."
+                    else -> "Away from home and Tailscale is off."
+                }
+                Text(now, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            }
             Text(
-                "Your phone must be on the same Wi-Fi as the controller. Tip: reserve the controller's IP in your router so it never changes.",
+                "At home the app talks to the controller over Wi-Fi. Away from home it goes through Tailscale " +
+                    "automatically — no setting to switch. For that, a Tailscale device at home (PC, old phone or " +
+                    "Raspberry Pi that stays on) must share the home network: turn on its subnet router for " +
+                    "${homeRangeOf(s.deviceIp)}, approve the route in the Tailscale admin console, and keep " +
+                    "\"Use Tailscale subnets\" on in this phone's Tailscale app. An exit node alone isn't enough: it only " +
+                    "carries internet traffic. Keep the controller's IP reserved in the router so it never changes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -378,3 +411,9 @@ private fun NumberBox(field: NumField, text: MutableMap<String, String>) {
         modifier = Modifier.fillMaxWidth()
     )
 }
+
+/** An IPv4 address, optionally with http:// or a port. */
+private fun isPlausibleAddress(text: String): Boolean = Ipv4.isValid(text)
+
+private fun homeRangeOf(ip: String): String =
+    if (Ipv4.isValid(ip)) Ipv4.host(ip).substringBeforeLast('.') + ".0/24" else "your home network (e.g. 192.168.1.0/24)"

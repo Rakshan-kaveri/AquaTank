@@ -4,8 +4,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import android.net.Network
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import kotlin.random.Random
 
@@ -39,6 +41,17 @@ interface PumpDevice {
  */
 class HttpPumpDevice(ip: String) : PumpDevice {
 
+    /**
+     * How requests leave the phone. [network] pins them to one network (the home Wi-Fi) so they
+     * still work when that Wi-Fi has no internet and Android would otherwise use mobile data;
+     * null lets Android route them (through Tailscale when away from home).
+     */
+    data class Transport(val network: Network? = null, val connectMs: Int = 3000, val readMs: Int = 4000)
+
+    @Volatile var transport: Transport = Transport()
+
+    val host: String = Ipv4.host(ip)
+
     private val base: String = ip.trim().trimEnd('/').let {
         if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
     }
@@ -49,26 +62,70 @@ class HttpPumpDevice(ip: String) : PumpDevice {
         fun errorText(): String = json.optString("error", "").ifBlank { "HTTP $code" }
     }
 
-    private suspend fun call(path: String, method: String = "GET", body: String? = null, timeoutMs: Int = 3000): Reply =
-        withContext(Dispatchers.IO) {
-            val conn = (URL(base + path).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                if (method == "POST") {
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    outputStream.use { it.write((body ?: "{}").toByteArray()) }
-                }
-            }
-            try {
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                Reply(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
-            } finally {
-                conn.disconnect()
-            }
+    private fun open(url: URL, net: Network?): HttpURLConnection =
+        (if (net != null) net.openConnection(url) else url.openConnection()) as HttpURLConnection
+
+    private fun prepare(conn: HttpURLConnection, method: String, t: Transport): HttpURLConnection = conn.apply {
+        requestMethod = method
+        connectTimeout = t.connectMs
+        readTimeout = t.readMs
+        useCaches = false
+        instanceFollowRedirects = false
+        // Never reuse a pooled socket: after a network switch it can hang until the timeout.
+        setRequestProperty("Connection", "close")
+        if (method == "POST") {
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
         }
+    }
+
+    private fun exec(conn: HttpURLConnection, method: String, body: String?): Reply {
+        try {
+            if (method == "POST") conn.outputStream.use { it.write((body ?: "{}").toByteArray()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            return Reply(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun call(path: String, method: String = "GET", body: String? = null, t: Transport = transport): Reply =
+        withContext(Dispatchers.IO) {
+            val url = URL(base + path)
+            val net = t.network
+            if (net != null) {
+                // Try the pinned Wi-Fi first. Only fall back if we couldn't even connect, so a
+                // command is never sent twice.
+                val pinned = prepare(open(url, net), method, t)
+                val connected = try {
+                    pinned.connect(); true
+                } catch (e: SocketTimeoutException) {
+                    pinned.disconnect(); throw e
+                } catch (e: IOException) {
+                    // pinning isn't allowed (the VPN blocks it) or that Wi-Fi just went away
+                    pinned.disconnect(); false
+                }
+                if (connected) return@withContext exec(pinned, method, body)
+            }
+            exec(prepare(open(url, null), method, t), method, body)
+        }
+
+    /** True if the AquaTank controller (not some other device) answers at this address. */
+    suspend fun hello(t: Transport = transport): Boolean = runCatching {
+        val r = call("/api/hello", t = t)
+        r.ok && r.json.optString("device") == CONTROLLER_ID
+    }.getOrDefault(false)
+
+    /** Like [hello] but tells "nothing answered" apart from "something else answered". */
+    suspend fun probe(t: Transport = transport): Probe = try {
+        val r = call("/api/hello", t = t)
+        if (r.ok && r.json.optString("device") == CONTROLLER_ID) Probe.CONTROLLER else Probe.OTHER_DEVICE
+    } catch (e: Exception) {
+        Probe.NO_ANSWER
+    }
+
+    enum class Probe { CONTROLLER, OTHER_DEVICE, NO_ANSWER }
 
     private suspend fun post(path: String, body: JSONObject = JSONObject()): Reply {
         val r = call(path, "POST", body.toString())
@@ -123,11 +180,11 @@ class HttpPumpDevice(ip: String) : PumpDevice {
     }
 
     companion object {
-        /** Quick check used by auto-discovery: is there an AquaTank controller at [ip]? */
-        suspend fun isController(ip: String, timeoutMs: Int = 700): Boolean = runCatching {
-            val r = HttpPumpDevice(ip).call("/api/hello", timeoutMs = timeoutMs)
-            r.ok && r.json.optString("device") == "tank-pump-controller"
-        }.getOrDefault(false)
+        const val CONTROLLER_ID = "tank-pump-controller"
+
+        /** Quick check used by the search: is there an AquaTank controller at [ip]? */
+        suspend fun isController(ip: String, network: Network? = null, timeoutMs: Int = 700): Boolean =
+            HttpPumpDevice(ip).hello(Transport(network, timeoutMs, timeoutMs + 300))
     }
 }
 
