@@ -51,7 +51,7 @@ const char *WIFI_PASS = SECRET_WIFI_PASS;
 const char *HOSTNAME  = "tankpump";        // the sensor board finds this board by this name
 // Tip: reserve a fixed IP for this board in your router (Static DHCP / address reservation),
 // e.g. 192.168.1.200, and put the same address in the sensor board's secrets.h.
-const char *FW_VERSION = "1.2.0";
+const char *FW_VERSION = "1.3.0";
 
 // ======================= PINS =======================
 const int SERVO_ON_PIN  = 18;   // same pins as your old AquaTank firmware
@@ -147,9 +147,18 @@ int    sensGood = 0;
 int    sensRssi = 0;
 unsigned long sensLastMs = 0;   // last packet of any kind
 unsigned long sensLastOkMs = 0; // last packet with a usable reading
+float  lastOkDist = -1;         // distance from that packet (later "unstable" packets don't overwrite it)
 bool   everHeardSensor = false;
 
 bool sensorFresh() { return everHeardSensor && millis() - sensLastMs < (unsigned long)S.sensorTimeoutS * 1000UL; }
+
+// The last good reading if it is recent enough, else NAN. Unlike readingUsable() this survives a few
+// "unstable" packets in a row, which are normal while water is pouring in and the surface is choppy.
+float recentOkDist(unsigned long maxAgeMs) {
+  if (!everHeardSensor || lastOkDist < 0 || millis() - sensLastOkMs > maxAgeMs) return NAN;
+  if (lastOkDist < S.fullCm - 15 || lastOkDist > S.emptyCm + 25) return NAN;
+  return lastOkDist;
+}
 
 // a reading we trust enough to act on
 bool readingUsable() {
@@ -185,11 +194,28 @@ float runStartDist = -1;            // reading when the current run began (for r
 unsigned long noRiseRefMs = 0;
 
 // hand-start detection while we think the pump is off:
-// one reading per minute; a steady climb over HAND_MIN minutes means someone started the pump by hand
-const int HAND_MIN = 10;
-float minuteDist[HAND_MIN + 1];
+// one sample per minute from the last good reading. A minute without a good reading is a gap (NAN),
+// not a reason to throw the history away. A steady climb of HAND_RISE_CM within HAND_WIN minutes
+// means someone started the pump by hand.
+const int   HAND_WIN = 8;
+const float HAND_RISE_CM = 2.5f;
+float minuteDist[HAND_WIN + 1];
 int   minuteCount = 0;
 unsigned long lastMinuteMs = 0;
+float handRise = 0;
+
+// overflow guard while we think the pump is off: water above the full mark (39 cm and closer) and
+// still rising -> press OFF once. Re-armed only after the level is back below full.
+const int   GUARD_WIN = 12;              // one sample every 20 s -> last 4 minutes
+const float GUARD_RISE_CM = 1.5f;        // the level must be this much higher than 4 minutes ago
+float guardDist[GUARD_WIN];
+int   guardCount = 0;
+unsigned long lastGuardMs = 0;
+bool  guardFired = false;
+unsigned long guardFiredMs = 0;
+unsigned long guardOverSinceMs = 0;
+unsigned long lastOffPressMs = 0;        // when we last pressed OFF ourselves
+bool  guardFromFullStop = false;         // guardFired was set by our own "tank full" stop
 
 bool overrideActive() { return overrideUntilMs != 0 && (long)(overrideUntilMs - millis()) > 0; }
 
@@ -329,12 +355,16 @@ void serviceServo() {
         stopCondSinceMs = 0;
         addLog("Pump ON (%s)", pumpReason.c_str());
         pendingSound = SND_ON;
+        minuteCount = 0; guardCount = 0;
       } else {
         if (pumpOn) addLog("Pump OFF (%s), ran %lu min", pumpReason.c_str(), (now - pumpSinceMs) / 60000UL);
         else addLog("OFF button pressed (%s)", pumpReason.c_str());
         pendingSound = (pumpReason == "startup safety") ? SND_TICK : SND_OFF;
         pumpOn = false; overrideUntilMs = 0; scheduleUntilMs = 0; startCondSinceMs = 0;
-        minuteCount = 0;
+        minuteCount = 0; guardCount = 0; guardOverSinceMs = 0; lastOffPressMs = now;
+        // our own "tank full" stop counts as the one OFF press for this fill: if the level still
+        // climbs after it, the overflow guard raises an alarm instead of pressing again
+        if (pumpReason == "tank full") { guardFired = true; guardFiredMs = now; guardFromFullStop = true; }
       }
       phase = PH_RETURN; phaseUntil = now + 600;
       break;
@@ -407,6 +437,93 @@ void runSchedules() {
 // ======================= AUTO LOGIC =======================
 String pendingText = "";
 
+float median5(const float *v) {
+  float a[5];
+  for (int i = 0; i < 5; i++) a[i] = v[i];
+  for (int i = 1; i < 5; i++) for (int j = i; j > 0 && a[j - 1] > a[j]; j--) { float t = a[j]; a[j] = a[j - 1]; a[j - 1] = t; }
+  return a[2];
+}
+
+// A steady climb in the per-minute history: at least 4 good samples, the newest one good, no step down
+// of more than 0.5 cm, no jump of more than 15 cm in a minute, and HAND_RISE_CM higher overall.
+bool handStartSeen() {
+  if (minuteCount < 4) return false;
+  float last = minuteDist[minuteCount - 1];
+  if (isnan(last)) return false;
+  int good = 0;
+  float first = NAN, prev = NAN;
+  for (int i = 0; i < minuteCount; i++) {
+    float v = minuteDist[i];
+    if (isnan(v)) continue;
+    if (!isnan(prev)) {
+      float step = prev - v;                     // positive = water rose
+      if (step < -0.5f || step > 15.0f) return false;
+    }
+    if (isnan(first)) first = v;
+    prev = v;
+    good++;
+  }
+  handRise = first - last;
+  return good >= 4 && handRise >= HAND_RISE_CM;
+}
+
+// Pump believed OFF but the water is above the full mark and still climbing: someone is filling the
+// tank. Press OFF once (pressing OFF on a stopped pump does nothing). Never runs during our own run,
+// which has its own full stop, and only looks above the full mark, so auto start/stop are untouched.
+// Returns true if it pressed OFF.
+bool overflowGuard(unsigned long now) {
+  if (now - lastGuardMs >= 20000UL) {            // one sample every 20 s, last 4 minutes
+    lastGuardMs = now;
+    float g = recentOkDist(30000UL);
+    if (!isnan(g)) {
+      if (guardCount == GUARD_WIN) { memmove(guardDist, guardDist + 1, sizeof(float) * (GUARD_WIN - 1)); guardCount--; }
+      guardDist[guardCount++] = g;
+    }
+  }
+  bool close = readingSaysOverFull();            // water inside the sensor's blind zone: far over full
+  // Compare averages, not single readings, so normal sensor noise never looks like "rising".
+  float nowLevel = guardCount >= 5 ? median5(guardDist + guardCount - 5) : NAN;   // last ~1.5 min
+  if (guardFired && !close && !isnan(nowLevel) && nowLevel >= S.stopCm + 2.0f) {
+    guardFired = false; guardFromFullStop = false;   // level is back below full: re-arm
+    addLog("Overflow guard re-armed (level back below full)");
+  }
+  // our "tank full" stop only stands in for the guard's press for 6 minutes (long enough to see
+  // whether it worked); after that a new hand start gets its own press
+  if (guardFired && guardFromFullStop && now - guardFiredMs > 360000UL) { guardFired = false; guardFromFullStop = false; }
+  bool over = close || (!isnan(nowLevel) && nowLevel <= S.stopCm - 1.0f);   // 39 cm and closer
+  if (!over) { guardOverSinceMs = 0; return false; }
+  // right after our own OFF press the pipe can still drain a little into the tank: give it 2 minutes
+  if (lastOffPressMs != 0 && now - lastOffPressMs < 120000UL) { guardOverSinceMs = 0; return false; }
+
+  // still rising: the last 1.5 minutes are GUARD_RISE_CM higher than the 1.5 minutes 4 minutes ago
+  bool rising = close;
+  if (!rising && guardCount == GUARD_WIN) {
+    float thenLevel = median5(guardDist);
+    rising = (thenLevel - nowLevel) >= GUARD_RISE_CM;
+  }
+  if (!rising) { guardOverSinceMs = 0; return false; }
+  if (guardOverSinceMs == 0) guardOverSinceMs = now;
+  if (now - guardOverSinceMs < (unsigned long)S.stopConfirmS * 1000UL) {
+    pendingText = "Overflow - pressing OFF in " + String((S.stopConfirmS * 1000UL - (now - guardOverSinceMs)) / 1000 + 1) + " s";
+    return false;
+  }
+
+  if (!guardFired) {
+    guardFired = true;
+    guardFiredMs = now;
+    guardFromFullStop = false;
+    if (close) addLog("Overflow guard: water in sensor blind zone - pressing OFF");
+    else addLog("Overflow guard: %.1f cm and rising, pump marked OFF - pressing OFF", nowLevel);
+    requestStop("overflow guard");
+    return true;
+  }
+  // pressed once already and it is still climbing 4 minutes later: alarm, but no more presses
+  if (now - guardFiredMs > 240000UL) {
+    raiseAlarm("Overflow: OFF pressed but level still rising - check starter");
+  }
+  return false;
+}
+
 void runLogic() {
   unsigned long now = millis();
   pendingText = "";
@@ -468,30 +585,27 @@ void runLogic() {
   // ---- pump believed OFF ----
   stopCondSinceMs = 0;
 
-  // someone started the pump by hand? Needs a steady climb every minute for HAND_MIN minutes,
-  // so a single wrong reading can never trigger it.
-  if (!usable) minuteCount = 0;
-  else if (now - lastMinuteMs >= 60000UL) {
+  if (servoBusy()) return;                       // let a press finish before judging the level again
+  if (overflowGuard(now)) return;
+
+  // someone started the pump by hand? One sample a minute from the last good reading; bad or late
+  // readings leave a gap instead of wiping the history (the surface is choppy while water pours in).
+  // Skipped after the overflow guard pressed OFF: it must not turn into a second press.
+  if (!guardFired && now - lastMinuteMs >= 60000UL) {
     lastMinuteMs = now;
-    if (minuteCount == HAND_MIN + 1) {
-      for (int i = 0; i < HAND_MIN; i++) minuteDist[i] = minuteDist[i + 1];
+    if (minuteCount == HAND_WIN + 1) {
+      memmove(minuteDist, minuteDist + 1, sizeof(float) * HAND_WIN);
       minuteCount--;
     }
-    minuteDist[minuteCount++] = sensDist;
-    if (minuteCount == HAND_MIN + 1) {
-      bool steady = true;
-      for (int i = 1; i <= HAND_MIN; i++) {
-        float step = minuteDist[i - 1] - minuteDist[i];          // positive = water rose
-        if (step < -0.3f || step > 15.0f) { steady = false; break; }
-      }
-      float total = minuteDist[0] - minuteDist[HAND_MIN];
-      if (steady && total >= 3.0f) {
-        pumpOn = true; pumpSinceMs = now; pumpReason = "detected running (started by hand?)";
-        noRiseRefDist = sensDist; noRiseRefMs = now; runStartDist = sensDist;
-        addLog("Level rose %.1f cm in %d min while pump marked OFF - tracking it as ON so it stops at full", total, HAND_MIN);
-        minuteCount = 0;
-        return;
-      }
+    minuteDist[minuteCount++] = recentOkDist(45000UL);
+    // above the full mark the overflow guard is in charge (one press only), so don't track it here
+    if (handStartSeen() && minuteDist[minuteCount - 1] > S.stopCm) {
+      float d = minuteDist[minuteCount - 1];
+      pumpOn = true; pumpSinceMs = now; pumpReason = "detected running (started by hand?)";
+      noRiseRefDist = d; noRiseRefMs = now; runStartDist = d;
+      addLog("Level rose %.1f cm in %d min, pump marked OFF: tracking it as ON", handRise, HAND_WIN);
+      minuteCount = 0; guardCount = 0;
+      return;
     }
   }
 
@@ -686,7 +800,7 @@ void handleSensorPost() {
   sensLastMs = millis();
   if (!everHeardSensor) addLog("Sensor node connected");
   everHeardSensor = true;
-  if (sensState == "ok") sensLastOkMs = millis();
+  if (sensState == "ok") { sensLastOkMs = millis(); lastOkDist = sensDist; }
   JsonDocument d; d["ok"] = true;
   sendJson(200, d);
 }
@@ -752,6 +866,7 @@ void handleAssume() {
   if (on) { pumpSinceMs = millis(); pumpReason = "set from app"; noRiseRefDist = -1; runStartDist = -1; }
   else { overrideUntilMs = 0; }
   minuteCount = 0;
+  guardCount = 0; guardOverSinceMs = 0;
   addLog("Pump state corrected from app: %s", on ? "ON" : "OFF");
   JsonDocument d; d["ok"] = true;
   sendJson(200, d);
