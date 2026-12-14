@@ -111,6 +111,7 @@ Mount the sensor pointing straight down, **at least 25 cm above the full line** 
 - **History:** live level chart, the controller's own log and app events.
 - **Settings:** find the controller automatically on your WiFi, tank levels in cm, glitch protection, safety limits, servo angles and the buzzer.
 - **Demo mode:** a simulated tank, so you can try everything without hardware.
+- **Overflow guard:** if someone starts the pump by hand and the water passes the full mark while still rising, the controller presses OFF once (and raises an alarm if the level keeps climbing).
 - **Use it from anywhere:** on the home WiFi it talks to the controller directly; away from home it goes through [Tailscale](https://tailscale.com) automatically. No port forwarding, nothing on the ESP32s changes.
 
 ### 🌍 Remote access with Tailscale
@@ -147,6 +148,8 @@ An exit node on its own isn't enough: it only carries internet traffic, not traf
 ### 1. Firmware
 
 Libraries (Arduino IDE → Library Manager): **ESP32Servo** (Kevin Harrington), **ArduinoJson v7** (Benoit Blanchon). Board: **ESP32 Dev Module**.
+
+Prefer VS Code? The ground controller folder includes a `platformio.ini`: open `firmware/pump_controller_ground` with the PlatformIO extension and press **Upload** (it fetches both libraries itself).
 
 For each sketch in `firmware/`:
 
