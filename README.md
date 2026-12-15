@@ -129,20 +129,6 @@ An exit node on its own isn't enough: it only carries internet traffic, not traf
 
 ---
 
-## 📸 The real build
-
-<p align="center">
-  <img src="docs/photos/01-ground-controller-breadboard.jpg" width="49%" alt="Ground controller on a breadboard">
-  <img src="docs/photos/02-esp32-wiring-top.jpg" width="49%" alt="ESP32 wiring, top view">
-</p>
-<p align="center">
-  <img src="docs/photos/03-power-board-capacitors.jpg" width="32%" alt="Power board and capacitors">
-  <img src="docs/photos/05-power-board-hw131.jpg" width="32%" alt="HW-131 power board">
-  <img src="docs/photos/06-esp32-devkit-pinout.jpg" width="32%" alt="ESP32 DevKit pinout">
-</p>
-
----
-
 ## 🚀 Getting started
 
 ### 1. Firmware
@@ -197,7 +183,6 @@ app/                         Android app (Kotlin, Jetpack Compose, Material 3)
 docs/
   diagrams/                  system, logic and wiring diagrams (PNG + SVG)
   screenshots/               app screenshots
-  photos/                    the real build
   WIRING.md                  detailed wiring notes
 apk/                         ready-to-install Android APK
 ```
