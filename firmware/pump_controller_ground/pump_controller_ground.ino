@@ -38,6 +38,7 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <ESP32Servo.h>
 #include <time.h>
@@ -51,7 +52,7 @@ const char *WIFI_PASS = SECRET_WIFI_PASS;
 const char *HOSTNAME  = "tankpump";        // the sensor board finds this board by this name
 // Tip: reserve a fixed IP for this board in your router (Static DHCP / address reservation),
 // e.g. 192.168.1.200, and put the same address in the sensor board's secrets.h.
-const char *FW_VERSION = "1.3.0";
+const char *FW_VERSION = "1.4.0";
 
 // ======================= PINS =======================
 const int SERVO_ON_PIN  = 18;   // same pins as your old AquaTank firmware
@@ -177,6 +178,65 @@ float levelPercent() {
   return constrain(p, 0, 100);
 }
 
+// Settings added in 1.4.0. Kept under their own key so the saved settings above stay valid.
+struct Settings2 {
+  uint8_t ver;
+  bool    handDetect;         // notice a pump started by hand (only above otherPipeMaxPct)
+  uint8_t otherPipeMaxPct;    // the other pipe fills up to about this much; a rise past it = hand start
+  uint8_t spare;
+};
+Settings2 S2;
+void defaultSettings2() { S2.ver = 1; S2.handDetect = true; S2.otherPipeMaxPct = 93; S2.spare = 0; }
+
+float pctOf(float dist) {
+  float p = 100.0 * (S.emptyCm - dist) / (S.emptyCm - S.fullCm);
+  return constrain(p, 0, 100);
+}
+
+// ======================= LEVEL HISTORY =======================
+// One point every 5 minutes for 7 days, plus every pump ON/OFF with who did it.
+// Kept in RAM (about 16 KB) and saved to flash every 30 minutes, so a power cut loses at most 30 min.
+const uint32_t HIST_STEP_S = 300;
+const int HIST_MAX = 2016;                       // 7 days x 288 points a day
+const int EVT_MAX = 300;
+enum Src : uint8_t {                             // who started / stopped the pump
+  SRC_NONE = 0, SRC_APP = 1, SRC_AUTO = 2, SRC_SCHEDULE = 3, SRC_FORCED = 4, SRC_HAND = 5,
+  SRC_MARKED = 6, SRC_FULL = 7, SRC_SAFETY = 8, SRC_GUARD = 9, SRC_STARTUP = 10
+};
+struct __attribute__((packed)) HistPoint { uint32_t t; uint16_t distMm; uint8_t flags; };  // distMm 0 = no reading
+struct __attribute__((packed)) PumpEvent { uint32_t t; uint8_t on; uint8_t src; };
+HistPoint hist[HIST_MAX];
+int histHead = 0, histCount = 0;
+PumpEvent evts[EVT_MAX];
+int evtHead = 0, evtCount = 0;
+uint8_t runSrc = SRC_NONE;                       // who started the current run
+bool histFsOk = false;
+bool histDirty = false;
+
+uint8_t srcOf(const String &reason) {
+  if (reason.startsWith("manual, forced")) return SRC_FORCED;
+  if (reason.startsWith("manual")) return SRC_APP;
+  if (reason.startsWith("auto")) return SRC_AUTO;
+  if (reason.startsWith("schedule")) return SRC_SCHEDULE;
+  if (reason.startsWith("forced")) return SRC_FORCED;
+  if (reason.startsWith("detected")) return SRC_HAND;
+  if (reason.startsWith("set from app")) return SRC_MARKED;
+  if (reason.startsWith("tank full")) return SRC_FULL;
+  if (reason.startsWith("overflow guard")) return SRC_GUARD;
+  if (reason.startsWith("startup")) return SRC_STARTUP;
+  return SRC_SAFETY;                             // sensor offline, max run time, level not rising
+}
+
+bool clockValid() { return time(nullptr) > 1700000000; }
+
+void addEvent(bool on, uint8_t src) {
+  if (!clockValid()) return;
+  evts[evtHead] = { (uint32_t)time(nullptr), (uint8_t)(on ? 1 : 0), src };
+  evtHead = (evtHead + 1) % EVT_MAX;
+  if (evtCount < EVT_MAX) evtCount++;
+  histDirty = true;
+}
+
 // ======================= PUMP STATE =======================
 bool pumpOn = false;                 // what we believe the starter is doing
 unsigned long pumpSinceMs = 0;
@@ -216,6 +276,7 @@ unsigned long guardFiredMs = 0;
 unsigned long guardOverSinceMs = 0;
 unsigned long lastOffPressMs = 0;        // when we last pressed OFF ourselves
 bool  guardFromFullStop = false;         // guardFired was set by our own "tank full" stop
+bool  otherPipeLogged = false;           // logged "rising with pump OFF" for the current rise
 
 bool overrideActive() { return overrideUntilMs != 0 && (long)(overrideUntilMs - millis()) > 0; }
 
@@ -356,9 +417,13 @@ void serviceServo() {
         addLog("Pump ON (%s)", pumpReason.c_str());
         pendingSound = SND_ON;
         minuteCount = 0; guardCount = 0;
+        runSrc = srcOf(pumpReason);
+        addEvent(true, runSrc);
       } else {
         if (pumpOn) addLog("Pump OFF (%s), ran %lu min", pumpReason.c_str(), (now - pumpSinceMs) / 60000UL);
         else addLog("OFF button pressed (%s)", pumpReason.c_str());
+        if (pumpOn || pumpReason == "overflow guard") addEvent(false, srcOf(pumpReason));
+        runSrc = SRC_NONE;
         pendingSound = (pumpReason == "startup safety") ? SND_TICK : SND_OFF;
         pumpOn = false; overrideUntilMs = 0; scheduleUntilMs = 0; startCondSinceMs = 0;
         minuteCount = 0; guardCount = 0; guardOverSinceMs = 0; lastOffPressMs = now;
@@ -464,7 +529,7 @@ bool handStartSeen() {
     good++;
   }
   handRise = first - last;
-  return good >= 4 && handRise >= HAND_RISE_CM;
+  return good >= 4 && handRise > 0;
 }
 
 // Pump believed OFF but the water is above the full mark and still climbing: someone is filling the
@@ -598,14 +663,28 @@ void runLogic() {
       minuteCount--;
     }
     minuteDist[minuteCount++] = recentOkDist(45000UL);
-    // above the full mark the overflow guard is in charge (one press only), so don't track it here
-    if (handStartSeen() && minuteDist[minuteCount - 1] > S.stopCm) {
-      float d = minuteDist[minuteCount - 1];
-      pumpOn = true; pumpSinceMs = now; pumpReason = "detected running (started by hand?)";
-      noRiseRefDist = d; noRiseRefMs = now; runStartDist = d;
-      addLog("Level rose %.1f cm in %d min, pump marked OFF: tracking it as ON", handRise, HAND_WIN);
-      minuteCount = 0; guardCount = 0;
-      return;
+    bool rising = handStartSeen();               // steady climb (fills handRise)
+    float last = minuteDist[minuteCount - 1];
+    if (!rising || isnan(last)) otherPipeLogged = false;
+    // Up to otherPipeMaxPct the other pipe can fill the tank on its own: just note it.
+    // A steady climb past it can only be the pump, started by hand: track it as ON so it stops at full.
+    // Above the full mark the overflow guard is in charge (one press only), so don't track it here.
+    if (rising && !isnan(last)) {
+      float pct = pctOf(last);
+      if (pct <= S2.otherPipeMaxPct || !S2.handDetect) {
+        if (!otherPipeLogged && handRise >= HAND_RISE_CM) {
+          otherPipeLogged = true;
+          addLog("Level rising with pump OFF (other pipe?) - now %.0f%%", pct);
+        }
+      } else if (last > S.stopCm && handRise >= 1.5f) {
+        pumpOn = true; pumpSinceMs = now; pumpReason = "detected running (started by hand?)";
+        noRiseRefDist = last; noRiseRefMs = now; runStartDist = last;
+        runSrc = SRC_HAND;
+        addEvent(true, SRC_HAND);
+        addLog("Rising past %d%% with pump OFF: hand start, tracking it as ON", (int)S2.otherPipeMaxPct);
+        minuteCount = 0; guardCount = 0; otherPipeLogged = false;
+        return;
+      }
     }
   }
 
@@ -636,7 +715,11 @@ void saveSettings() {
 void loadSettings() {
   defaultSettings();
   if (prefs.getBytesLength("s") == sizeof(S)) prefs.getBytes("s", &S, sizeof(S));
+  defaultSettings2();
+  if (prefs.getBytesLength("s2") == sizeof(S2)) prefs.getBytes("s2", &S2, sizeof(S2));
 }
+
+void saveSettings2() { prefs.putBytes("s2", &S2, sizeof(S2)); }
 
 void settingsToJson(JsonObject o) {
   o["emptyCm"] = S.emptyCm;  o["fullCm"] = S.fullCm;  o["startCm"] = S.startCm;  o["stopCm"] = S.stopCm;
@@ -646,6 +729,7 @@ void settingsToJson(JsonObject o) {
   o["quietEnabled"] = S.quietEnabled;  o["quietStart"] = S.quietStart;  o["quietEnd"] = S.quietEnd;
   o["restAngle"] = S.restAngle;  o["pressOnAngle"] = S.pressOnAngle;  o["pressOffAngle"] = S.pressOffAngle;
   o["pressHoldMs"] = S.pressHoldMs;  o["buzzerEnabled"] = S.buzzerEnabled;
+  o["handDetect"] = S2.handDetect;  o["otherPipeMaxPct"] = S2.otherPipeMaxPct;
   JsonArray a = o["schedules"].to<JsonArray>();
   for (int i = 0; i < S.schedCount; i++) {
     JsonObject e = a.add<JsonObject>();
@@ -656,6 +740,13 @@ void settingsToJson(JsonObject o) {
 // returns "" if OK, otherwise the problem
 String applySettings(JsonObject o) {
   Settings n = S;
+  Settings2 n2 = S2;
+  if (o["handDetect"].is<bool>()) n2.handDetect = o["handDetect"];
+  if (o["otherPipeMaxPct"].is<int>()) {
+    int p = o["otherPipeMaxPct"];
+    if (p < 50 || p > 99) return "Other-pipe level must be 50-99%";
+    n2.otherPipeMaxPct = p;
+  }
   if (o["emptyCm"].is<float>()) n.emptyCm = o["emptyCm"];
   if (o["fullCm"].is<float>()) n.fullCm = o["fullCm"];
   if (o["startCm"].is<float>()) n.startCm = o["startCm"];
@@ -709,6 +800,8 @@ String applySettings(JsonObject o) {
   bool restChanged = n.restAngle != S.restAngle;
   S = n;
   saveSettings();
+  S2 = n2;
+  saveSettings2();
   if (restChanged) { enqueue(SV_REST_ON); enqueue(SV_REST_OFF); }
   addLog("Settings saved");
   return "";
@@ -862,9 +955,11 @@ void handleAssume() {
   JsonDocument b;
   if (!readBody(b)) { sendError(400, "bad json"); return; }
   bool on = b["on"] | false;
+  bool wasOn = pumpOn;
   pumpOn = on;
   if (on) { pumpSinceMs = millis(); pumpReason = "set from app"; noRiseRefDist = -1; runStartDist = -1; }
   else { overrideUntilMs = 0; }
+  if (on != wasOn) { addEvent(on, SRC_MARKED); runSrc = on ? SRC_MARKED : SRC_NONE; }
   minuteCount = 0;
   guardCount = 0; guardOverSinceMs = 0;
   addLog("Pump state corrected from app: %s", on ? "ON" : "OFF");
@@ -915,6 +1010,7 @@ void handlePostSettings() {
 
 void handleResetSettings() {
   defaultSettings(); saveSettings();
+  defaultSettings2(); saveSettings2();
   addLog("Settings reset to defaults");
   JsonDocument d; d["ok"] = true;
   sendJson(200, d);
@@ -937,6 +1033,122 @@ void handleLog() {
 void handleNotFound() {
   if (server.method() == HTTP_OPTIONS) { cors(); server.send(204); return; }
   sendError(404, "not found");
+}
+
+// ======================= HISTORY: RECORD / SAVE / SERVE =======================
+uint32_t slotStart = 0;
+bool     slotPump = false;
+uint8_t  slotSrc = SRC_NONE;
+float    slotSum = 0;
+int      slotN = 0;
+unsigned long lastSlotSampleMs = 0, lastHistSaveMs = 0;
+
+void pushPoint(uint32_t t, float avgDist, uint8_t flags) {
+  uint16_t mm = 0;
+  if (avgDist > 0) mm = (uint16_t)constrain((long)lroundf(avgDist * 10.0f), 1L, 65000L);
+  hist[histHead] = { t, mm, flags };
+  histHead = (histHead + 1) % HIST_MAX;
+  if (histCount < HIST_MAX) histCount++;
+  histDirty = true;
+}
+
+// Called every 500 ms: averages the level over each 5-minute slot and notes if the pump ran in it.
+void histTick() {
+  if (!clockValid()) return;                     // wait for the clock (NTP) after boot
+  uint32_t t = (uint32_t)time(nullptr);
+  uint32_t slot = t - (t % HIST_STEP_S);
+  if (slotStart == 0) slotStart = slot;
+  if (pumpOn) { slotPump = true; slotSrc = runSrc; }
+  if (millis() - lastSlotSampleMs >= 10000UL) {
+    lastSlotSampleMs = millis();
+    float d = recentOkDist(15000UL);
+    if (!isnan(d)) { slotSum += d; slotN++; }
+  }
+  if (slot != slotStart) {
+    if (slot > slotStart && slot - slotStart <= 2 * HIST_STEP_S) {   // skip if the clock jumped
+      uint8_t flags = (slotPump ? 1 : 0) | (uint8_t)(slotSrc << 4);
+      pushPoint(slotStart, slotN ? slotSum / slotN : -1, flags);
+    }
+    slotStart = slot; slotPump = pumpOn; slotSrc = pumpOn ? runSrc : SRC_NONE; slotSum = 0; slotN = 0;
+  }
+}
+
+const uint32_t HIST_MAGIC = 0x31484141;           // "AAH1"
+
+void saveHistory() {
+  if (!histFsOk || !histDirty) return;
+  File f = LittleFS.open("/hist.tmp", "w");
+  if (!f) return;
+  uint32_t hdr[3] = { HIST_MAGIC, (uint32_t)histCount, (uint32_t)evtCount };
+  f.write((const uint8_t *)hdr, sizeof(hdr));
+  for (int i = 0; i < histCount; i++) {
+    const HistPoint &p = hist[(histHead - histCount + i + HIST_MAX) % HIST_MAX];
+    f.write((const uint8_t *)&p, sizeof(p));
+  }
+  for (int i = 0; i < evtCount; i++) {
+    const PumpEvent &e = evts[(evtHead - evtCount + i + EVT_MAX) % EVT_MAX];
+    f.write((const uint8_t *)&e, sizeof(e));
+  }
+  size_t expect = sizeof(hdr) + histCount * sizeof(HistPoint) + evtCount * sizeof(PumpEvent);
+  bool ok = f.size() == expect;
+  f.close();
+  if (!ok) { LittleFS.remove("/hist.tmp"); return; }
+  LittleFS.remove("/hist.bin");
+  LittleFS.rename("/hist.tmp", "/hist.bin");
+  histDirty = false;
+}
+
+void loadHistory() {
+  histFsOk = LittleFS.begin(true);               // formats the storage area on first use
+  if (!histFsOk) { addLog("No flash storage: history kept in memory only"); return; }
+  File f = LittleFS.open("/hist.bin", "r");
+  if (!f) return;
+  uint32_t hdr[3];
+  if (f.read((uint8_t *)hdr, sizeof(hdr)) == sizeof(hdr) && hdr[0] == HIST_MAGIC &&
+      hdr[1] <= (uint32_t)HIST_MAX && hdr[2] <= (uint32_t)EVT_MAX &&
+      f.size() == sizeof(hdr) + hdr[1] * sizeof(HistPoint) + hdr[2] * sizeof(PumpEvent)) {
+    for (uint32_t i = 0; i < hdr[1]; i++) f.read((uint8_t *)&hist[i], sizeof(HistPoint));
+    for (uint32_t i = 0; i < hdr[2]; i++) f.read((uint8_t *)&evts[i], sizeof(PumpEvent));
+    histCount = hdr[1]; histHead = histCount % HIST_MAX;
+    evtCount = hdr[2];  evtHead = evtCount % EVT_MAX;
+    addLog("History restored: %d points, %d pump events", histCount, evtCount);
+  }
+  f.close();
+}
+
+// GET /api/history?since=<epoch>  ->  {"step":300,"now":..,"points":[[t,distMm,flags],..],"events":[[t,on,src],..]}
+// Streamed in pieces so a full week never needs one big block of memory.
+void handleHistory() {
+  uint32_t since = server.hasArg("since") ? strtoul(server.arg("since").c_str(), nullptr, 10) : 0;
+  cors();
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+  String buf;
+  buf.reserve(1400);
+  buf = "{\"step\":" + String(HIST_STEP_S) + ",\"now\":" + String((uint32_t)time(nullptr)) +
+        ",\"emptyCm\":" + String(S.emptyCm, 1) + ",\"fullCm\":" + String(S.fullCm, 1) + ",\"points\":[";
+  bool first = true;
+  for (int i = 0; i < histCount; i++) {
+    const HistPoint &p = hist[(histHead - histCount + i + HIST_MAX) % HIST_MAX];
+    if (p.t < since) continue;
+    if (!first) buf += ',';
+    first = false;
+    buf += '['; buf += String(p.t); buf += ','; buf += String(p.distMm); buf += ','; buf += String(p.flags); buf += ']';
+    if (buf.length() > 1200) { server.sendContent(buf); buf = ""; }
+  }
+  buf += "],\"events\":[";
+  first = true;
+  for (int i = 0; i < evtCount; i++) {
+    const PumpEvent &e = evts[(evtHead - evtCount + i + EVT_MAX) % EVT_MAX];
+    if (e.t < since) continue;
+    if (!first) buf += ',';
+    first = false;
+    buf += '['; buf += String(e.t); buf += ','; buf += String(e.on); buf += ','; buf += String(e.src); buf += ']';
+    if (buf.length() > 1200) { server.sendContent(buf); buf = ""; }
+  }
+  buf += "]}";
+  server.sendContent(buf);
+  server.sendContent("");                        // end of the streamed reply
 }
 
 // ======================= WIFI =======================
@@ -991,10 +1203,12 @@ void setup() {
   server.on("/api/settings",       HTTP_POST, handlePostSettings);
   server.on("/api/settings/reset", HTTP_POST, handleResetSettings);
   server.on("/api/log",            HTTP_GET,  handleLog);
+  server.on("/api/history",        HTTP_GET,  handleHistory);
   server.onNotFound(handleNotFound);
   server.begin();
 
   addLog("Controller started (fw %s)", FW_VERSION);
+  loadHistory();
   soundBoot();
   // We can't know the starter's real state after a reboot; press OFF once to be sure.
   pumpReason = "startup safety";
@@ -1006,7 +1220,10 @@ void loop() {
   serviceServo();
 
   static unsigned long lastLogic = 0;
-  if (millis() - lastLogic >= 500) { lastLogic = millis(); runSchedules(); runLogic(); }
+  if (millis() - lastLogic >= 500) { lastLogic = millis(); runSchedules(); runLogic(); histTick(); }
+
+  // save the history to flash every 30 minutes (never in the middle of a servo press)
+  if (millis() - lastHistSaveMs >= 1800000UL && !servoBusy()) { lastHistSaveMs = millis(); saveHistory(); }
 
   // LED: solid = pump on, blinking = alarm, off = idle
   static unsigned long lastBlink = 0; static bool blink = false;

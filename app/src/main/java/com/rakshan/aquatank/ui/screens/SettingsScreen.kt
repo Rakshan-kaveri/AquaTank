@@ -317,7 +317,20 @@ private fun ControllerSettings(state: UiState, vm: MainViewModel) {
         mutableStateMapOf<String, String>().apply { allFields.forEach { put(it.key, fmt(it.get(config), it.decimals)) } }
     }
     var buzzer by remember(config) { mutableStateOf(config.buzzerEnabled) }
-    val (draft, parseError) = buildConfig(config, text, state.autoMode, buzzer)
+    // firmware 1.4+: the other pipe / hand-start rule (null on older controllers: section hidden)
+    val hasOtherPipe = config.otherPipeMaxPct != null
+    var handDetect by remember(config) { mutableStateOf(config.handDetect ?: true) }
+    var otherPct by remember(config) { mutableStateOf(config.otherPipeMaxPct?.toString() ?: "93") }
+    val otherParsed = otherPct.trim().toIntOrNull()
+    val (draft0, parseError0) = buildConfig(config, text, state.autoMode, buzzer)
+    val draft = draft0?.let { d ->
+        when {
+            !hasOtherPipe -> d
+            otherParsed == null -> null
+            else -> d.copy(handDetect = handDetect, otherPipeMaxPct = otherParsed)
+        }
+    }
+    val parseError = parseError0 ?: if (hasOtherPipe && otherParsed == null) "\"Other pipe fills up to\" must be a number" else null
     val changed = draft != null && draft != config.copy(autoEnabled = state.autoMode)
 
     SettingsCard("Tank levels (from the sensor, in cm)") {
@@ -362,6 +375,29 @@ private fun ControllerSettings(state: UiState, vm: MainViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         safetyFields.forEach { NumberBox(it, text) }
+    }
+
+    if (hasOtherPipe) {
+        SettingsCard("Other pipe & hand start") {
+            Text(
+                "Water can also come in from another pipe without the pump. While the pump is OFF, a rise up to the level " +
+                    "below is the other pipe. If the water keeps rising past it, someone started the pump by hand: the " +
+                    "controller then treats the pump as ON and stops it at full. Above full the overflow guard still presses OFF.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            SwitchRow("Detect hand-started pump", "Only when the water rises past the other-pipe level", handDetect) { handDetect = it }
+            OutlinedTextField(
+                value = otherPct,
+                onValueChange = { v -> otherPct = v.filter { it.isDigit() }.take(2) },
+                label = { Text("Other pipe fills up to") },
+                suffix = { Text("%") },
+                singleLine = true,
+                isError = otherParsed == null || otherParsed !in 50..99,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 
     SettingsCard("Servos & buzzer") {

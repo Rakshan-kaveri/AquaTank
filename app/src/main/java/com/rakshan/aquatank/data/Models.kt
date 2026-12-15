@@ -60,6 +60,10 @@ data class ControllerConfig(
     val pressHoldMs: Int = 800,
     val buzzerEnabled: Boolean = true,
     val schedules: List<PumpSchedule> = emptyList(),
+    /** Firmware 1.4+: notice a pump started by hand. Null = older controller without the setting. */
+    val handDetect: Boolean? = null,
+    /** Firmware 1.4+: the other pipe fills up to about this %; a rise past it is a hand start. */
+    val otherPipeMaxPct: Int? = null,
 ) {
     /** Same rules the firmware checks, so mistakes are caught before sending. Null = OK. */
     fun validate(): String? = when {
@@ -78,6 +82,7 @@ data class ControllerConfig(
         restAngle !in 0..180 || pressOnAngle !in 0..180 || pressOffAngle !in 0..180 -> "Servo angles must be 0–180°"
         pressHoldMs !in 200..3000 -> "Press hold must be 200–3000 ms"
         schedules.size > 6 -> "At most 6 schedules"
+        otherPipeMaxPct != null && otherPipeMaxPct !in 50..99 -> "Other-pipe level must be 50–99%"
         schedules.any { it.durationMin !in 1..240 } -> "Schedule length must be 1–240 min"
         else -> null
     }
@@ -199,6 +204,10 @@ object JsonCodec {
         .put("pressOffAngle", c.pressOffAngle)
         .put("pressHoldMs", c.pressHoldMs)
         .put("buzzerEnabled", c.buzzerEnabled)
+        .apply {
+            c.handDetect?.let { put("handDetect", it) }
+            c.otherPipeMaxPct?.let { put("otherPipeMaxPct", it) }
+        }
         .put("schedules", JSONArray().apply {
             c.schedules.forEach { put(JSONObject().put("m", it.minuteOfDay).put("d", it.durationMin).put("e", it.enabled)) }
         })
@@ -240,6 +249,8 @@ object JsonCodec {
             pressHoldMs = o.optInt("pressHoldMs", d.pressHoldMs),
             buzzerEnabled = o.optBoolean("buzzerEnabled", d.buzzerEnabled),
             schedules = schedules,
+            handDetect = if (o.has("handDetect")) o.optBoolean("handDetect") else null,
+            otherPipeMaxPct = if (o.has("otherPipeMaxPct")) o.optInt("otherPipeMaxPct") else null,
         )
     }
 

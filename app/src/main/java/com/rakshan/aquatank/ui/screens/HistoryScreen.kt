@@ -22,6 +22,24 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.rakshan.aquatank.ui.components.HistoryActivityList
+import com.rakshan.aquatank.ui.components.HistoryLegend
+import com.rakshan.aquatank.ui.components.HistoryReadout
+import com.rakshan.aquatank.ui.components.HistorySummary
+import com.rakshan.aquatank.ui.components.HistoryView
+import com.rakshan.aquatank.ui.components.LevelHistoryChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -65,12 +83,14 @@ fun HistoryScreen(state: UiState, vm: MainViewModel) {
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { ScreenTitle("History", "Live level for this session, the controller's own log and app events.") }
+        item { ScreenTitle("History", "Water level over days with every pump run, the controller's own log and app events.") }
+
+        item { LongHistoryCard(state, vm) }
 
         item {
             Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Water level", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Live · last 10 minutes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if (state.history.size < 2) {
                         Text("Collecting data…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -218,6 +238,79 @@ private fun LevelChart(points: List<LevelPoint>, low: Int, high: Int, modifier: 
             drawPath(path, line, style = Stroke(2.5f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             val lastPt = points.last()
             drawCircle(line, radius = 4.dp.toPx(), center = Offset(lastX, yOf(lastPt.level)))
+        }
+    }
+}
+
+private val ranges = listOf(24 to "24 h", 72 to "3 days", 168 to "7 days", 720 to "30 days")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LongHistoryCard(state: UiState, vm: MainViewModel) {
+    // fetch new points when the screen opens (throttled inside the view model)
+    LaunchedEffect(state.deviceOnline) { if (state.deviceOnline) vm.syncHistory() }
+    val h = state.levelHistory
+    val rangeH = state.historyRangeH
+    var selectedT by remember(rangeH) { mutableStateOf<Long?>(null) }
+    val nowS = System.currentTimeMillis() / 1000
+
+    Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Water level history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (state.historyLoading) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    IconButton(onClick = { vm.syncHistory(force = true) }, enabled = state.deviceOnline) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh history")
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                ranges.forEach { (hours, label) ->
+                    FilterChip(selected = rangeH == hours, onClick = { vm.setHistoryRange(hours) }, label = { Text(label) })
+                }
+            }
+            if (h == null || h.points.isEmpty()) {
+                Text(
+                    when {
+                        state.historyLoading -> "Loading the history from the controller…"
+                        state.historyError != null -> state.historyError ?: ""
+                        !state.deviceOnline -> "Connect to the controller to load its history."
+                        else -> "No history yet. The controller adds a point every 5 minutes."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                val view = remember(h, rangeH, nowS / 60) { HistoryView(h, nowS - rangeH * 3600L, nowS, nowS) }
+                LevelHistoryChart(
+                    view = view,
+                    autoStartPct = state.startPct.toFloat(),
+                    otherPipeMaxPct = state.config?.otherPipeMaxPct,
+                    selectedT = selectedT,
+                    onSelect = { selectedT = it },
+                    modifier = Modifier.fillMaxWidth().height(240.dp),
+                )
+                HistoryReadout(view, selectedT)
+                HistoryLegend(
+                    sources = view.runsInRange().map { it.startedBy }.toSortedSet(compareBy { it.code }),
+                    showOther = view.fillsInRange().isNotEmpty(),
+                )
+                Text(
+                    "Shaded = pump ON (colour shows who started it). Teal line = water from the other pipe. " +
+                        "Red dashes = auto start" + (state.config?.otherPipeMaxPct?.let { ", teal dots = other pipe limit ($it%)" } ?: "") +
+                        ". Touch or drag the graph to read any moment.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HistorySummary(view, state.settings.tankLiters)
+                state.historyError?.let { err ->
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Text("Activity", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                HistoryActivityList(view)
+            }
         }
     }
 }

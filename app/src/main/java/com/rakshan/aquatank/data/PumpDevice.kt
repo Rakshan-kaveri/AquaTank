@@ -26,7 +26,12 @@ interface PumpDevice {
     suspend fun clearAlarm()
     suspend fun testOffPress()
     suspend fun controllerLog(): List<ControllerLogEntry>
+    /** Level history newer than [sinceS] (epoch seconds). Firmware 1.4+. */
+    suspend fun history(sinceS: Long): LevelHistory
 }
+
+/** The controller's firmware is older than 1.4 and keeps no level history. */
+class NoHistoryError : Exception("The controller keeps no level history yet. Flash ground firmware 1.4 to record it.")
 
 /**
  * Talks to the ground-floor ESP32 (pump_controller_ground.ino) on the home LAN.
@@ -179,6 +184,15 @@ class HttpPumpDevice(ip: String) : PumpDevice {
         return JsonCodec.logFromJson(r.json)
     }
 
+    override suspend fun history(sinceS: Long): LevelHistory {
+        // a full week is ~40 KB: give slow (remote) links a little more time
+        val t = transport.copy(readMs = maxOf(transport.readMs, 10000))
+        val r = call("/api/history?since=$sinceS", t = t)
+        if (r.code == 404) throw NoHistoryError()
+        if (!r.ok) throw ControllerError(r.errorText())
+        return LevelHistory.fromJson(r.json)
+    }
+
     companion object {
         const val CONTROLLER_ID = "tank-pump-controller"
 
@@ -193,7 +207,7 @@ class HttpPumpDevice(ip: String) : PumpDevice {
  * Uses the same rules as the real firmware (distances in cm, confirm prompts, auto start/stop).
  */
 class DemoPumpDevice : PumpDevice {
-    private var config = ControllerConfig()
+    private var config = ControllerConfig(handDetect = true, otherPipeMaxPct = 93)
     private var dist = 95f
     private var pump = false
     private var pumpSince = 0L
@@ -320,4 +334,51 @@ class DemoPumpDevice : PumpDevice {
     override suspend fun clearAlarm() { alarm = null }
     override suspend fun testOffPress() { delay(150); synchronized(this) { turnOff("test press") } }
     override suspend fun controllerLog(): List<ControllerLogEntry> = synchronized(this) { log.toList() }
+
+    /** A made-up week: daily usage, auto refills, a morning schedule, the other pipe and one hand start. */
+    override suspend fun history(sinceS: Long): LevelHistory {
+        delay(150)
+        val step = 300L
+        val now = System.currentTimeMillis() / 1000 / step * step
+        val start = now - 7 * 24 * 3600L
+        val pts = ArrayList<HistoryPoint>()
+        val evs = ArrayList<PumpEventRec>()
+        var dist = 70f
+        var pumpSrc: PumpSource? = null
+        val rnd = java.util.Random(7)
+        var t = start
+        while (t <= now) {
+            val hour = ((t + 19800) % 86400) / 3600.0
+            val day = ((t - start) / 86400).toInt()
+            // water used through the day
+            val use = when { hour in 6.0..9.0 -> 0.9f; hour in 18.0..21.0 -> 0.7f; hour in 9.0..18.0 -> 0.3f; else -> 0.05f }
+            dist += use * (0.6f + rnd.nextFloat() * 0.8f)
+            // the other pipe runs early morning on alternate days, stops by itself around 92%
+            val otherOn = day % 2 == 1 && hour in 4.5..6.0 && levelPctFor(dist, 150f, 40f) < 92f
+            if (otherOn) dist -= 1.1f
+            // pump: auto when low, a 6:30 schedule on day 3, a hand start on day 5 evening
+            if (pumpSrc == null) {
+                pumpSrc = when {
+                    dist >= 110f -> PumpSource.AUTO
+                    day == 3 && hour in 6.5..6.6 -> PumpSource.SCHEDULE
+                    day == 5 && hour in 17.0..17.1 -> PumpSource.HAND
+                    day == 6 && hour in 12.0..12.1 -> PumpSource.APP
+                    else -> null
+                }
+                pumpSrc?.let { evs += PumpEventRec(t, true, it) }
+            }
+            if (pumpSrc != null) {
+                dist -= 7.5f
+                if (dist <= 40f) {
+                    dist = 40f + rnd.nextFloat() * 0.4f
+                    evs += PumpEventRec(t + 120, false, PumpSource.FULL); pumpSrc = null
+                    pts += HistoryPoint(t, dist, true, evs[evs.size - 2].source); t += step; continue
+                }
+            }
+            dist = dist.coerceIn(39f, 148f)
+            pts += HistoryPoint(t, dist + (rnd.nextFloat() - 0.5f) * 0.4f, pumpSrc != null, pumpSrc ?: PumpSource.NONE)
+            t += step
+        }
+        return LevelHistory(step.toInt(), 150f, 40f, pts.filter { it.t >= sinceS }, evs.filter { it.t >= sinceS })
+    }
 }

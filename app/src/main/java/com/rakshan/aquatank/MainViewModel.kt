@@ -24,6 +24,9 @@ import com.rakshan.aquatank.data.NetInfo
 import com.rakshan.aquatank.data.NetworkMonitor
 import com.rakshan.aquatank.data.Route
 import com.rakshan.aquatank.data.Ipv4
+import com.rakshan.aquatank.data.HistoryStore
+import com.rakshan.aquatank.data.LevelHistory
+import com.rakshan.aquatank.data.NoHistoryError
 import com.rakshan.aquatank.data.levelPctFor
 import com.rakshan.aquatank.data.newId
 import com.rakshan.aquatank.system.Notifier
@@ -85,6 +88,12 @@ data class UiState(
     // controller's own log
     val controllerLog: List<ControllerLogEntry> = emptyList(),
     val logLoading: Boolean = false,
+    // long-term level history (from the controller, cached on the phone)
+    val levelHistory: LevelHistory? = null,
+    val historyLoading: Boolean = false,
+    val historyError: String? = null,
+    val historySyncedMs: Long = 0L,
+    val historyRangeH: Int = 24,
 ) {
     val onWifi: Boolean get() = net.wifi
     val route: Route get() = net.routeTo(settings.deviceIp)
@@ -118,6 +127,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val ctx: Application get() = getApplication()
     private val store = SettingsStore(app)
+    private val historyStore = HistoryStore(app)
+    @Volatile private var historyKey: String = ""
     private val demo = DemoPumpDevice()
     @Volatile private var device: PumpDevice = demo
     private val pollLock = Mutex()
@@ -149,7 +160,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(
                             deviceOnline = false, status = null, history = emptyList(), config = null,
                             controllerLog = emptyList(), via = null, pendingTick = null, forcedTick = null, scheduleTick = null,
+                            levelHistory = null, historyError = null, historySyncedMs = 0L,
                         )
+                    }
+                    // show this controller's saved graph straight away; fresh data follows once it's online
+                    val key = if (s.demoMode) "demo" else Ipv4.host(s.deviceIp)
+                    historyKey = key
+                    if (key.isNotBlank()) viewModelScope.launch {
+                        val cached = historyStore.load(key)
+                        if (historyKey == key && cached != null) _state.update { it.copy(levelHistory = cached) }
                     }
                     if (p != null) {
                         log(
@@ -189,6 +208,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             while (isActive) {
                 delay(pollDelayMs())
+                if (_state.value.deviceOnline) syncHistory()
                 refresh()
             }
         }
@@ -643,6 +663,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _state.update { it.copy(scanning = false, testResult = text) }
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- level history
+
+    fun setHistoryRange(hours: Int) = _state.update { it.copy(historyRangeH = hours) }
+
+    /**
+     * Pulls the points the phone doesn't have yet from the controller and adds them to the saved copy.
+     * Runs at most every 4 minutes on its own (the controller adds a point every 5); [force] skips that.
+     */
+    fun syncHistory(force: Boolean = false) {
+        val st = _state.value
+        if (st.historyLoading || !st.deviceOnline) return
+        val nowMs = System.currentTimeMillis()
+        if (!force && nowMs - st.historySyncedMs < 4 * 60_000L) return
+        val key = historyKey
+        _state.update { it.copy(historyLoading = true, historySyncedMs = nowMs) }
+        viewModelScope.launch {
+            val have = _state.value.levelHistory
+            // re-fetch the last hour too, in case a point was still being filled in last time
+            val since = have?.lastT?.let { (it - 3600).coerceAtLeast(0) } ?: 0L
+            runCatching { device.history(since) }
+                .onSuccess { fresh ->
+                    if (historyKey != key) return@onSuccess
+                    val merged = (have ?: LevelHistory()).merge(fresh, nowMs / 1000)
+                    historyStore.save(key, merged)
+                    _state.update { it.copy(levelHistory = merged, historyLoading = false, historyError = null) }
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(historyLoading = false, historyError = if (e is NoHistoryError) e.message else friendly(e))
+                    }
+                }
+            if (historyKey != key) _state.update { it.copy(historyLoading = false) }
         }
     }
 
