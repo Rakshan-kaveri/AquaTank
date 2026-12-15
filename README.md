@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.1.apk"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
+  <a href="https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.2.apk"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
   <img src="https://img.shields.io/badge/ESP32-×2-3b82f6?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32 x2">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-a78bfa?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Compose">
   <img src="https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge" alt="MIT">
@@ -111,6 +111,8 @@ Mount the sensor pointing straight down, **at least 25 cm above the full line** 
 - **History:** live level chart, the controller's own log and app events.
 - **Settings:** find the controller automatically on your WiFi, tank levels in cm, glitch protection, safety limits, servo angles and the buzzer.
 - **Demo mode:** a simulated tank, so you can try everything without hardware.
+- **Water level history:** the ground controller records the level every 5 minutes for 7 days (saved to flash), plus every pump ON/OFF and who did it. The app's History tab draws it over 24 h / 3 days / 7 days / 30 days, shades pump runs by source (App, Auto, Schedule, Hand start…), highlights water from another pipe, and totals litres from the pump vs the other pipe.
+- **Other pipe vs hand start:** while the pump is OFF, rises up to a set level (default 93%) are treated as another water source; a rise past it means the pump was started by hand, so the controller tracks it and stops it at full.
 - **Overflow guard:** if someone starts the pump by hand and the water passes the full mark while still rising, the controller presses OFF once (and raises an alarm if the level keeps climbing).
 - **Use it from anywhere:** on the home WiFi it talks to the controller directly; away from home it goes through [Tailscale](https://tailscale.com) automatically. No port forwarding, nothing on the ESP32s changes.
 
@@ -125,7 +127,7 @@ The ESP32s can't run Tailscale, so an always-on device at home (PC, old phone or
 
 An exit node on its own isn't enough: it only carries internet traffic, not traffic to devices on the home LAN. The app shows how it's connected (*Home WiFi* or *Remote · Tailscale*) and says exactly what's missing when it can't reach home.
 
-**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.1.apk)** (Android 8.0+), or build it yourself in Android Studio.
+**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.2.apk)** (Android 8.0+), or build it yourself in Android Studio.
 
 ---
 
@@ -152,7 +154,7 @@ cp secrets.example.h secrets.h   # then put your WiFi name/password in secrets.h
 
 ### 2. App
 
-Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v1.1.apk`](apk/AquaTank-v1.1.apk).
+Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v1.2.apk`](apk/AquaTank-v1.2.apk).
 In the app: Settings → turn off **Demo mode** → **Find controller automatically**.
 
 ---
