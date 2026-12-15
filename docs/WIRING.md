@@ -50,19 +50,24 @@ Buy one **LM2596 buck converter module** (or MP1584 / XL4015) and set it up:
 |---|---|
 | Servo **ON** orange (signal) | **D18** |
 | Servo **OFF** orange (signal) | **D19** |
-| Buzzer I/O (module) | **D27** |
+| Buzzer SIG (module) | **D27** |
 | On-board LED | GPIO 2 (solid = pump on, blinking = alarm) |
 
 Only one servo ever moves at a time; the firmware powers a servo only for its press and lets it go limp afterwards.
 Servos rest at **120°** and press at **17°**. Tune both from the app (Settings → Servos) without reflashing.
 
-### Active buzzer
+### Buzzer
 
-Sounds: **one long beep = pump ON**, **two short beeps = pump OFF**, **three quick beeps every 15 s = alarm**.
+Connect a buzzer module (VCC, GND, SIG/I/O, and NC on some modules): VCC → 5.5 V rail, GND → GND, SIG → **D27**, NC → nothing.
 
-* **3-pin buzzer module** (VCC, I/O, GND): VCC → 5.5 V rail, GND → GND, I/O → **D27**.
-  If it beeps all the time and goes quiet when it should beep, set `BUZZER_ACTIVE_LOW = true` in the firmware.
-* **Bare 2-pin 5 V active buzzer**: don't drive it straight from the pin. Use an NPN transistor (BC547 or 2N2222):
+To find out which kind you have, power it and touch SIG to VCC for a second:
+
+* **Just a click → passive buzzer.** This is the firmware default (`BUZZER_PASSIVE = true`).
+  Pump ON = rising tune, pump OFF = falling tune, alarm = siren every 15 s, short chirp at power-up.
+* **Continuous beep → active buzzer.** Set `BUZZER_PASSIVE = false`.
+  Pump ON = one long beep, pump OFF = two short beeps, alarm = three quick beeps every 15 s.
+  If it sounds all the time and goes quiet when it should beep, also set `BUZZER_ACTIVE_LOW = true`.
+* **Bare 2-pin 5 V active buzzer** (no module): don't drive it straight from the pin. Use an NPN transistor (BC547 or 2N2222):
 
 ```
 D27 ──[1 kΩ]── base
