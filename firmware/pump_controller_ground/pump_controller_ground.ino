@@ -7,6 +7,8 @@
     - Presses the existing pump starter buttons with two MG90S servos
       (servo ON presses the green/start button, servo OFF presses the red/stop button)
     - Serves the REST API that the Android app talks to
+    - Shows a second tank too (level only: nothing here ever switches a pump because of tank 2)
+    - Takes the readings the roof board remembered while this board was switched off
 
   Setup: copy secrets.example.h to secrets.h in this folder and put your WiFi name/password in it.
 
@@ -42,6 +44,7 @@
 #include <ArduinoJson.h>
 #include <ESP32Servo.h>
 #include <time.h>
+#include <sys/time.h>
 #include <initializer_list>
 
 // ======================= WIFI =======================
@@ -52,7 +55,7 @@ const char *WIFI_PASS = SECRET_WIFI_PASS;
 const char *HOSTNAME  = "tankpump";        // the sensor board finds this board by this name
 // Tip: reserve a fixed IP for this board in your router (Static DHCP / address reservation),
 // e.g. 192.168.1.200, and put the same address in the sensor board's secrets.h.
-const char *FW_VERSION = "1.4.0";
+const char *FW_VERSION = "2.0.0";
 
 // ======================= PINS =======================
 const int SERVO_ON_PIN  = 18;   // same pins as your old AquaTank firmware
@@ -70,8 +73,24 @@ enum SvPhase  { PH_IDLE, PH_SETTLE, PH_PRESS, PH_RETURN, PH_GAP };
 struct Note { uint16_t freq; uint16_t ms; };   // buzzer note, freq 0 = silence
 enum PendingSound { SND_NONE, SND_ON, SND_OFF, SND_TICK };
 
+// distMm / dist2Mm: tank 1 / tank 2, 0 = no reading
+// flags: bit 0 = pump ran, bit 1 = this board was off (pump state unknown), bits 4-7 = who started it
+struct __attribute__((packed)) HistPoint { uint32_t t; uint16_t distMm; uint8_t flags; uint16_t dist2Mm; };
+struct __attribute__((packed)) HistPointV1 { uint32_t t; uint16_t distMm; uint8_t flags; };   // firmware 1.4
+
 struct Sched { uint16_t minute; uint16_t durMin; bool en; };
 const int MAX_SCHED = 6;
+
+// Tank 2 is display only. Kept apart from the pump settings so nothing about tank 1 changes.
+struct Tank2Settings {
+  uint8_t ver;
+  bool    enabled;       // false until it is set up in the app
+  uint8_t lowPct;        // "running low" at or below this
+  uint8_t spare;
+  float   emptyCm;       // sensor -> bottom of the tank
+  float   fullCm;        // sensor -> water when full
+  float   diaCm;         // inside diameter
+};
 
 struct Settings {
   // distances measured by the sensor, in cm from the sensor face
@@ -193,9 +212,70 @@ float pctOf(float dist) {
   return constrain(p, 0, 100);
 }
 
+// ======================= TANK 2 (display only) =======================
+Tank2Settings T2;
+void defaultTank2() { T2.ver = 1; T2.enabled = false; T2.lowPct = 25; T2.spare = 0; T2.emptyCm = 150; T2.fullCm = 30; T2.diaCm = 150; }
+
+const unsigned long T2_FRESH_MS = 60000UL;
+const int   T2_MINUTES = 16;               // one reading a minute, used for the in/out flow rate
+const float T2_REARM_PCT = 5;              // must climb this far above "low" before it can be low again
+float  t2Dist = -1, t2Spread = 0;
+String t2State = "none";
+int    t2Good = 0;
+bool   t2Heard = false;                    // the roof board reports a tank 2 at all (firmware 2.0+)
+unsigned long t2LastMs = 0, t2LastOkMs = 0;
+float  t2OkDist = -1;
+float  t2Min[T2_MINUTES];
+int    t2MinCount = 0;
+unsigned long t2LastMinuteMs = 0, t2LowSinceMs = 0;
+bool   t2Low = false;
+
+bool t2Online() { return t2Heard && millis() - t2LastMs < T2_FRESH_MS; }
+bool t2Close()  { return t2Online() && t2State == "close"; }
+bool t2Usable() { return t2Online() && t2State == "ok" && t2Dist > 0 && t2Dist <= T2.emptyCm + 25; }
+
+float t2Pct(float dist) {
+  float p = 100.0f * (T2.emptyCm - dist) / (T2.emptyCm - T2.fullCm);
+  return constrain(p, 0.0f, 100.0f);
+}
+// -1 = unknown
+float t2Level() { return t2Close() ? 100.0f : (t2Usable() ? t2Pct(t2Dist) : -1.0f); }
+float t2CapacityL() { return 3.14159265f * T2.diaCm * T2.diaCm / 4.0f * (T2.emptyCm - T2.fullCm) / 1000.0f; }
+
+float median3(float a, float b, float c) { return max(min(a, b), min(max(a, b), c)); }
+
+// How fast the level moves, in cm per hour (+ = filling). NAN until there are 10 good minutes.
+float t2RateCmH() {
+  float v[T2_MINUTES]; int at[T2_MINUTES]; int n = 0;
+  for (int i = 0; i < t2MinCount; i++) if (!isnan(t2Min[i])) { v[n] = t2Min[i]; at[n] = i; n++; }
+  if (n < 10) return NAN;
+  float then = median3(v[0], v[1], v[2]), now = median3(v[n - 3], v[n - 2], v[n - 1]);
+  int minutes = at[n - 2] - at[1];
+  return minutes > 0 ? (then - now) / minutes * 60.0f : NAN;
+}
+
+void t2Tick() {
+  unsigned long now = millis();
+  if (now - t2LastMinuteMs >= 60000UL) {
+    t2LastMinuteMs = now;
+    if (t2MinCount == T2_MINUTES) { memmove(t2Min, t2Min + 1, sizeof(float) * (T2_MINUTES - 1)); t2MinCount--; }
+    t2Min[t2MinCount++] = (t2OkDist > 0 && now - t2LastOkMs < 45000UL) ? t2OkDist : NAN;
+  }
+  float p = T2.enabled ? t2Level() : -1;
+  if (p < 0) { t2LowSinceMs = 0; if (!T2.enabled) t2Low = false; return; }   // no reading: keep the last verdict
+  if (p <= T2.lowPct) {
+    if (t2LowSinceMs == 0) t2LowSinceMs = now ? now : 1;
+    if (!t2Low && now - t2LowSinceMs >= 60000UL) { t2Low = true; addLog("Tank 2 is low: %.0f%%", p); }
+  } else {
+    t2LowSinceMs = 0;
+    if (t2Low && p >= T2.lowPct + T2_REARM_PCT) { t2Low = false; addLog("Tank 2 back up to %.0f%%", p); }
+  }
+}
+
 // ======================= LEVEL HISTORY =======================
 // One point every 5 minutes for 7 days, plus every pump ON/OFF with who did it.
-// Kept in RAM (about 16 KB) and saved to flash every 30 minutes, so a power cut loses at most 30 min.
+// Kept in RAM (about 19 KB) and saved to flash every 10 minutes and after every pump ON/OFF.
+// Points missed while this board was off are filled in by the roof board (see handleBackfill).
 const uint32_t HIST_STEP_S = 300;
 const int HIST_MAX = 2016;                       // 7 days x 288 points a day
 const int EVT_MAX = 300;
@@ -203,7 +283,7 @@ enum Src : uint8_t {                             // who started / stopped the pu
   SRC_NONE = 0, SRC_APP = 1, SRC_AUTO = 2, SRC_SCHEDULE = 3, SRC_FORCED = 4, SRC_HAND = 5,
   SRC_MARKED = 6, SRC_FULL = 7, SRC_SAFETY = 8, SRC_GUARD = 9, SRC_STARTUP = 10
 };
-struct __attribute__((packed)) HistPoint { uint32_t t; uint16_t distMm; uint8_t flags; };  // distMm 0 = no reading
+const uint8_t FLAG_PUMP = 1, FLAG_WAS_OFF = 2;
 struct __attribute__((packed)) PumpEvent { uint32_t t; uint8_t on; uint8_t src; };
 HistPoint hist[HIST_MAX];
 int histHead = 0, histCount = 0;
@@ -212,6 +292,9 @@ int evtHead = 0, evtCount = 0;
 uint8_t runSrc = SRC_NONE;                       // who started the current run
 bool histFsOk = false;
 bool histDirty = false;
+bool histSaveSoon = false;                       // pump just switched: don't wait for the timer
+time_t   filledAt = 0;                           // last time the roof board filled in missed points
+uint32_t bootId = 0;                             // new after every restart; tells the roof board to resend
 
 uint8_t srcOf(const String &reason) {
   if (reason.startsWith("manual, forced")) return SRC_FORCED;
@@ -235,6 +318,7 @@ void addEvent(bool on, uint8_t src) {
   evtHead = (evtHead + 1) % EVT_MAX;
   if (evtCount < EVT_MAX) evtCount++;
   histDirty = true;
+  histSaveSoon = true;
 }
 
 // ======================= PUMP STATE =======================
@@ -717,6 +801,8 @@ void loadSettings() {
   if (prefs.getBytesLength("s") == sizeof(S)) prefs.getBytes("s", &S, sizeof(S));
   defaultSettings2();
   if (prefs.getBytesLength("s2") == sizeof(S2)) prefs.getBytes("s2", &S2, sizeof(S2));
+  defaultTank2();
+  if (prefs.getBytesLength("t2") == sizeof(T2)) prefs.getBytes("t2", &T2, sizeof(T2));
 }
 
 void saveSettings2() { prefs.putBytes("s2", &S2, sizeof(S2)); }
@@ -730,6 +816,9 @@ void settingsToJson(JsonObject o) {
   o["restAngle"] = S.restAngle;  o["pressOnAngle"] = S.pressOnAngle;  o["pressOffAngle"] = S.pressOffAngle;
   o["pressHoldMs"] = S.pressHoldMs;  o["buzzerEnabled"] = S.buzzerEnabled;
   o["handDetect"] = S2.handDetect;  o["otherPipeMaxPct"] = S2.otherPipeMaxPct;
+  JsonObject t2 = o["t2"].to<JsonObject>();
+  t2["enabled"] = T2.enabled;  t2["emptyCm"] = T2.emptyCm;  t2["fullCm"] = T2.fullCm;
+  t2["diaCm"] = T2.diaCm;  t2["lowPct"] = T2.lowPct;
   JsonArray a = o["schedules"].to<JsonArray>();
   for (int i = 0; i < S.schedCount; i++) {
     JsonObject e = a.add<JsonObject>();
@@ -783,6 +872,22 @@ String applySettings(JsonObject o) {
     }
   }
 
+  Tank2Settings nt = T2;
+  if (o["t2"].is<JsonObject>()) {
+    JsonObject t = o["t2"].as<JsonObject>();
+    if (t["enabled"].is<bool>()) nt.enabled = t["enabled"];
+    if (t["emptyCm"].is<float>()) nt.emptyCm = t["emptyCm"];
+    if (t["fullCm"].is<float>()) nt.fullCm = t["fullCm"];
+    if (t["diaCm"].is<float>()) nt.diaCm = t["diaCm"];
+    int low = t["lowPct"] | (int)nt.lowPct;
+    if (low < 1 || low > 90) return "Tank 2: low level must be 1-90%";
+    nt.lowPct = low;
+    if (!(nt.fullCm >= 20)) return "Tank 2: full distance can't be under 20 cm (sensor blind zone)";
+    if (!(nt.emptyCm >= nt.fullCm + 5)) return "Tank 2: empty distance must be at least 5 cm more than full";
+    if (!(nt.emptyCm <= 450)) return "Tank 2: the sensor can't measure past 450 cm";
+    if (!(nt.diaCm >= 20 && nt.diaCm <= 2000)) return "Tank 2: diameter must be 20-2000 cm";
+  }
+
   if (n.fullCm < 20) return "Full distance can't be under 20 cm (sensor blind zone)";
   if (!(n.fullCm < n.emptyCm)) return "Full distance must be less than empty distance";
   if (!(n.stopCm >= n.fullCm - 5 && n.stopCm < n.startCm)) return "Stop distance must be near full and below start distance";
@@ -802,6 +907,12 @@ String applySettings(JsonObject o) {
   saveSettings();
   S2 = n2;
   saveSettings2();
+  if (memcmp(&nt, &T2, sizeof(T2)) != 0) {
+    T2 = nt;
+    prefs.putBytes("t2", &T2, sizeof(T2));
+    t2LowSinceMs = 0;
+    if (t2Level() > T2.lowPct) t2Low = false;    // judge "low" again with the new numbers
+  }
   if (restChanged) { enqueue(SV_REST_ON); enqueue(SV_REST_OFF); }
   addLog("Settings saved");
   return "";
@@ -865,6 +976,23 @@ void handleStatus() {
   l["sensorRssi"] = sensRssi;
   l["online"] = sensorFresh();
 
+  JsonObject t2 = d["tank2"].to<JsonObject>();
+  t2["enabled"] = T2.enabled;
+  t2["present"] = t2Heard;                       // false = roof board still has firmware 1.x
+  t2["online"] = t2Online();
+  t2["state"] = t2Heard ? t2State : String("none");
+  t2["dist"] = t2Usable() ? t2Dist : -1.0f;
+  t2["usable"] = t2Usable() || t2Close();
+  t2["percent"] = t2Level();
+  t2["capacityL"] = t2CapacityL();
+  t2["ageS"] = t2Heard ? (long)((now - t2LastMs) / 1000) : -1L;
+  t2["spread"] = t2Spread;
+  t2["good"] = t2Good;
+  t2["low"] = t2Low;
+  float rate = t2RateCmH();
+  if (!isnan(rate)) t2["rateCmH"] = rate;        // left out until it is known
+  t2["emptyCm"] = T2.emptyCm;  t2["fullCm"] = T2.fullCm;  t2["diaCm"] = T2.diaCm;  t2["lowPct"] = T2.lowPct;
+
   JsonObject a = d["auto"].to<JsonObject>();
   a["enabled"] = S.autoEnabled;
   a["pending"] = pendingText;
@@ -875,6 +1003,8 @@ void handleStatus() {
   time_t t; time(&t);
   d["time"] = timeValid() ? (long)t : 0;
   d["uptimeS"] = now / 1000;
+  d["fw"] = FW_VERSION;
+  d["filledAt"] = (long)filledAt;                // last time the roof board filled a gap
   d["rssi"] = WiFi.RSSI();
   JsonObject th = d["thresholds"].to<JsonObject>();
   th["emptyCm"] = S.emptyCm; th["fullCm"] = S.fullCm; th["startCm"] = S.startCm;
@@ -894,7 +1024,25 @@ void handleSensorPost() {
   if (!everHeardSensor) addLog("Sensor node connected");
   everHeardSensor = true;
   if (sensState == "ok") { sensLastOkMs = millis(); lastOkDist = sensDist; }
+  if (b["t2"].is<JsonObject>()) {
+    JsonObject t = b["t2"].as<JsonObject>();
+    t2State = t["state"] | "none";
+    t2Dist = t["dist"] | -1.0f;
+    t2Spread = t["spread"] | 0.0f;
+    t2Good = t["good"] | 0;
+    t2LastMs = millis();
+    t2Heard = true;
+    if (t2State == "ok" && t2Dist > 0) { t2LastOkMs = millis(); t2OkDist = t2Dist; }
+  }
+  uint32_t roofTime = b["time"] | 0U;
+  if (!clockValid() && roofTime > 1700000000U) { // no internet time here: take the roof board's clock
+    struct timeval tv = { (time_t)roofTime, 0 };
+    settimeofday(&tv, nullptr);
+    addLog("Clock set from the roof board");
+  }
   JsonDocument d; d["ok"] = true;
+  d["boot"] = bootId;
+  d["time"] = clockValid() ? (uint32_t)time(nullptr) : 0U;
   sendJson(200, d);
 }
 
@@ -1011,7 +1159,7 @@ void handlePostSettings() {
 void handleResetSettings() {
   defaultSettings(); saveSettings();
   defaultSettings2(); saveSettings2();
-  addLog("Settings reset to defaults");
+  addLog("Settings reset to defaults (tank 2 setup kept)");
   JsonDocument d; d["ok"] = true;
   sendJson(200, d);
 }
@@ -1037,19 +1185,44 @@ void handleNotFound() {
 
 // ======================= HISTORY: RECORD / SAVE / SERVE =======================
 uint32_t slotStart = 0;
+int      filledCount = 0;                        // points taken in the current hand-over
 bool     slotPump = false;
 uint8_t  slotSrc = SRC_NONE;
 float    slotSum = 0;
 int      slotN = 0;
 unsigned long lastSlotSampleMs = 0, lastHistSaveMs = 0;
 
-void pushPoint(uint32_t t, float avgDist, uint8_t flags) {
-  uint16_t mm = 0;
-  if (avgDist > 0) mm = (uint16_t)constrain((long)lroundf(avgDist * 10.0f), 1L, 65000L);
-  hist[histHead] = { t, mm, flags };
+float slotSum2 = 0;
+int   slotN2 = 0;
+
+uint16_t toMm(float cm) { return cm > 0 ? (uint16_t)constrain((long)lroundf(cm * 10.0f), 1L, 65000L) : 0; }
+
+HistPoint &histAt(int i) { return hist[(histHead - histCount + i + HIST_MAX) % HIST_MAX]; }   // 0 = oldest
+
+// Puts a point in time order. If that slot already exists only its missing readings are filled in,
+// so a point can be offered twice without harm. Returns true if anything changed.
+bool insertPoint(uint32_t t, uint16_t mm1, uint16_t mm2, uint8_t flags) {
+  int pos = histCount - 1;
+  while (pos >= 0 && histAt(pos).t > t) pos--;
+  if (pos >= 0 && histAt(pos).t == t) {
+    HistPoint &p = histAt(pos);
+    bool changed = false;
+    if (p.distMm == 0 && mm1) { p.distMm = mm1; changed = true; }
+    if (p.dist2Mm == 0 && mm2) { p.dist2Mm = mm2; changed = true; }
+    if (changed) histDirty = true;
+    return changed;
+  }
+  if (histCount == HIST_MAX) {
+    if (pos < 0) return false;                   // older than the whole week we keep
+    histCount--; pos--;                          // drop the oldest
+  }
   histHead = (histHead + 1) % HIST_MAX;
-  if (histCount < HIST_MAX) histCount++;
+  histCount++;
+  for (int j = histCount - 1; j > pos + 1; j--) histAt(j) = histAt(j - 1);
+  HistPoint &p = histAt(pos + 1);
+  p.t = t; p.distMm = mm1; p.flags = flags; p.dist2Mm = mm2;
   histDirty = true;
+  return true;
 }
 
 // Called every 500 ms: averages the level over each 5-minute slot and notes if the pump ran in it.
@@ -1063,17 +1236,51 @@ void histTick() {
     lastSlotSampleMs = millis();
     float d = recentOkDist(15000UL);
     if (!isnan(d)) { slotSum += d; slotN++; }
+    float d2 = t2Close() ? 24.0f : (t2OkDist > 0 && millis() - t2LastOkMs < 15000UL ? t2OkDist : NAN);
+    if (!isnan(d2) && (!T2.enabled || d2 <= T2.emptyCm + 25)) { slotSum2 += d2; slotN2++; }
   }
   if (slot != slotStart) {
     if (slot > slotStart && slot - slotStart <= 2 * HIST_STEP_S) {   // skip if the clock jumped
-      uint8_t flags = (slotPump ? 1 : 0) | (uint8_t)(slotSrc << 4);
-      pushPoint(slotStart, slotN ? slotSum / slotN : -1, flags);
+      uint8_t flags = (slotPump ? FLAG_PUMP : 0) | (uint8_t)(slotSrc << 4);
+      insertPoint(slotStart, slotN ? toMm(slotSum / slotN) : 0, slotN2 ? toMm(slotSum2 / slotN2) : 0, flags);
     }
     slotStart = slot; slotPump = pumpOn; slotSrc = pumpOn ? runSrc : SRC_NONE; slotSum = 0; slotN = 0;
+    slotSum2 = 0; slotN2 = 0;
   }
 }
 
-const uint32_t HIST_MAGIC = 0x31484141;           // "AAH1"
+// POST /api/backfill  {"points":[[t,tank1Mm,tank2Mm],..],"more":true}
+// The roof board sends what it remembered (up to 12 h) after this board was off or unreachable.
+// It only ever fills the graph: these old readings never reach the pump logic.
+void handleBackfill() {
+  JsonDocument b;
+  if (!readBody(b) || !b["points"].is<JsonArray>()) { sendError(400, "bad json"); return; }
+  uint32_t now = (uint32_t)time(nullptr);
+  int taken = 0;
+  for (JsonArray a : b["points"].as<JsonArray>()) {
+    uint32_t t = a[0] | 0U;
+    long mm1 = a[1] | 0L, mm2 = a[2] | 0L;
+    t -= t % HIST_STEP_S;
+    if (t < 1700000000U) continue;
+    if (clockValid() && (t + HIST_STEP_S > now + 120 || t + 13UL * 3600UL < now)) continue;   // future or too old
+    if (clockValid() && t == slotStart) continue;                                            // still being measured here
+    if (mm1 < (S.fullCm - 15) * 10 || mm1 > (S.emptyCm + 25) * 10) mm1 = 0;                  // same limits as live readings
+    if (mm2 < 200 || mm2 > (T2.enabled ? T2.emptyCm + 25 : 450.0f) * 10) mm2 = 0;
+    if (mm1 == 0 && mm2 == 0) continue;
+    if (insertPoint(t, mm1, mm2, FLAG_WAS_OFF)) taken++;
+  }
+  filledCount += taken;
+  if (taken) filledAt = time(nullptr);
+  if (!(b["more"] | false)) {
+    if (filledCount > 0) { addLog("Roof board filled in %d missed points (%d min)", filledCount, filledCount * 5); histSaveSoon = true; }
+    filledCount = 0;
+  }
+  JsonDocument d; d["ok"] = true; d["taken"] = taken;
+  sendJson(200, d);
+}
+
+const uint32_t HIST_MAGIC_V1 = 0x31484141;        // "AAH1", firmware 1.4: tank 1 only
+const uint32_t HIST_MAGIC = 0x32484141;           // "AAH2"
 
 void saveHistory() {
   if (!histFsOk || !histDirty) return;
@@ -1098,25 +1305,42 @@ void saveHistory() {
   histDirty = false;
 }
 
+// This board lost power while the pump was marked ON: end that run at the last thing we know,
+// otherwise the graph would show the pump running all night.
+void closeOpenRun() {
+  if (evtCount == 0) return;
+  const PumpEvent last = evts[(evtHead - 1 + EVT_MAX) % EVT_MAX];
+  if (!last.on) return;
+  uint32_t end = last.t + 60;
+  if (histCount > 0 && histAt(histCount - 1).t + HIST_STEP_S > end) end = histAt(histCount - 1).t + HIST_STEP_S;
+  evts[evtHead] = { end, 0, SRC_STARTUP };
+  evtHead = (evtHead + 1) % EVT_MAX;
+  if (evtCount < EVT_MAX) evtCount++;
+  histDirty = true;
+}
+
 void loadHistory() {
   histFsOk = LittleFS.begin(true);               // formats the storage area on first use
   if (!histFsOk) { addLog("No flash storage: history kept in memory only"); return; }
   File f = LittleFS.open("/hist.bin", "r");
   if (!f) return;
   uint32_t hdr[3];
-  if (f.read((uint8_t *)hdr, sizeof(hdr)) == sizeof(hdr) && hdr[0] == HIST_MAGIC &&
-      hdr[1] <= (uint32_t)HIST_MAX && hdr[2] <= (uint32_t)EVT_MAX &&
-      f.size() == sizeof(hdr) + hdr[1] * sizeof(HistPoint) + hdr[2] * sizeof(PumpEvent)) {
-    for (uint32_t i = 0; i < hdr[1]; i++) f.read((uint8_t *)&hist[i], sizeof(HistPoint));
+  bool okHdr = f.read((uint8_t *)hdr, sizeof(hdr)) == sizeof(hdr) && hdr[1] <= (uint32_t)HIST_MAX && hdr[2] <= (uint32_t)EVT_MAX;
+  bool v1 = okHdr && hdr[0] == HIST_MAGIC_V1;     // keep the week recorded by the old firmware
+  size_t rec = v1 ? sizeof(HistPointV1) : sizeof(HistPoint);
+  if (okHdr && (v1 || hdr[0] == HIST_MAGIC) &&
+      f.size() == sizeof(hdr) + hdr[1] * rec + hdr[2] * sizeof(PumpEvent)) {
+    for (uint32_t i = 0; i < hdr[1]; i++) { hist[i].dist2Mm = 0; f.read((uint8_t *)&hist[i], rec); }
     for (uint32_t i = 0; i < hdr[2]; i++) f.read((uint8_t *)&evts[i], sizeof(PumpEvent));
     histCount = hdr[1]; histHead = histCount % HIST_MAX;
     evtCount = hdr[2];  evtHead = evtCount % EVT_MAX;
     addLog("History restored: %d points, %d pump events", histCount, evtCount);
+    closeOpenRun();
   }
   f.close();
 }
 
-// GET /api/history?since=<epoch>  ->  {"step":300,"now":..,"points":[[t,distMm,flags],..],"events":[[t,on,src],..]}
+// GET /api/history?since=<epoch>  ->  {"step":300,"now":..,"points":[[t,distMm,flags,dist2Mm],..],"events":[[t,on,src],..]}
 // Streamed in pieces so a full week never needs one big block of memory.
 void handleHistory() {
   uint32_t since = server.hasArg("since") ? strtoul(server.arg("since").c_str(), nullptr, 10) : 0;
@@ -1126,14 +1350,17 @@ void handleHistory() {
   String buf;
   buf.reserve(1400);
   buf = "{\"step\":" + String(HIST_STEP_S) + ",\"now\":" + String((uint32_t)time(nullptr)) +
-        ",\"emptyCm\":" + String(S.emptyCm, 1) + ",\"fullCm\":" + String(S.fullCm, 1) + ",\"points\":[";
+        ",\"emptyCm\":" + String(S.emptyCm, 1) + ",\"fullCm\":" + String(S.fullCm, 1) +
+        ",\"t2\":{\"emptyCm\":" + String(T2.emptyCm, 1) + ",\"fullCm\":" + String(T2.fullCm, 1) +
+        ",\"diaCm\":" + String(T2.diaCm, 1) + "},\"points\":[";
   bool first = true;
   for (int i = 0; i < histCount; i++) {
     const HistPoint &p = hist[(histHead - histCount + i + HIST_MAX) % HIST_MAX];
     if (p.t < since) continue;
     if (!first) buf += ',';
     first = false;
-    buf += '['; buf += String(p.t); buf += ','; buf += String(p.distMm); buf += ','; buf += String(p.flags); buf += ']';
+    buf += '['; buf += String(p.t); buf += ','; buf += String(p.distMm); buf += ','; buf += String(p.flags); buf += ',';
+    buf += String(p.dist2Mm); buf += ']';
     if (buf.length() > 1200) { server.sendContent(buf); buf = ""; }
   }
   buf += "],\"events\":[";
@@ -1179,6 +1406,7 @@ void setup() {
   for (int i = 0; i < MAX_SCHED; i++) lastFiredDay[i] = -1;
   prefs.begin("pump", false);
   loadSettings();
+  bootId = esp_random() | 1;
 
   ESP32PWM::allocateTimer(0);
   // park both servos at rest, one after the other
@@ -1204,6 +1432,7 @@ void setup() {
   server.on("/api/settings/reset", HTTP_POST, handleResetSettings);
   server.on("/api/log",            HTTP_GET,  handleLog);
   server.on("/api/history",        HTTP_GET,  handleHistory);
+  server.on("/api/backfill",       HTTP_POST, handleBackfill);
   server.onNotFound(handleNotFound);
   server.begin();
 
@@ -1220,10 +1449,13 @@ void loop() {
   serviceServo();
 
   static unsigned long lastLogic = 0;
-  if (millis() - lastLogic >= 500) { lastLogic = millis(); runSchedules(); runLogic(); histTick(); }
+  if (millis() - lastLogic >= 500) { lastLogic = millis(); runSchedules(); runLogic(); t2Tick(); histTick(); }
 
-  // save the history to flash every 30 minutes (never in the middle of a servo press)
-  if (millis() - lastHistSaveMs >= 1800000UL && !servoBusy()) { lastHistSaveMs = millis(); saveHistory(); }
+  // save the history to flash every 10 minutes and after each pump switch
+  // (never in the middle of a servo press or a tune)
+  if ((histSaveSoon || millis() - lastHistSaveMs >= 600000UL) && !servoBusy() && melody == nullptr) {
+    lastHistSaveMs = millis(); histSaveSoon = false; saveHistory();
+  }
 
   // LED: solid = pump on, blinking = alarm, off = idle
   static unsigned long lastBlink = 0; static bool blink = false;
