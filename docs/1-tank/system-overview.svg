@@ -136,4 +136,4 @@
 <text x="1298" y="838" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="500" fill="#8a9bb8" text-anchor="start" >App shows it all and lets you</text>
 <text x="1298" y="856" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="14.8" font-weight="500" fill="#8a9bb8" text-anchor="start" >start/stop with overflow guards</text>
   <text x="1560" y="970" text-anchor="end" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13" fill="#55657f">AquaTank · ESP32 tank automation</text>
-</svg>
+<rect x="1420" y="40" width="130" height="42" rx="21" fill="#22d3ee" fill-opacity=".15" stroke="#22d3ee" stroke-width="2"/><text x="1485" y="67" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="18" font-weight="800" fill="#22d3ee" text-anchor="middle">1 TANK</text></svg>

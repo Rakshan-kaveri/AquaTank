@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/diagrams/hero.jpg" alt="AquaTank: two ESP32s, one rooftop tank, zero overflows" width="100%">
+  <img src="docs/2-tanks/hero.jpg" alt="AquaTank: two ESP32s, two tanks, one app" width="100%">
 </p>
 
 <p align="center">
@@ -25,9 +25,31 @@ AquaTank measures the water from the roof, decides on its own when to pump, and 
 
 ---
 
+## 🔀 Pick your setup: 1 tank or 2 tanks
+
+Both versions are kept in this repo. The ground-floor wiring and the pump rules are the same in both.
+
+| | **1 tank** (original) | **2 tanks** (latest) |
+|---|---|---|
+| ESP32 code | [`firmware/1-tank`](firmware/1-tank) (ground 1.4) | [`firmware/2-tanks`](firmware/2-tanks) (2.0) |
+| App | [`AquaTank-v1.2.apk`](apk/AquaTank-v1.2.apk) · [source](app-1-tank) | [`AquaTank-v2.0.apk`](apk/AquaTank-v2.0.apk) · [source](app) |
+| Images | [`docs/1-tank`](docs/1-tank) | [`docs/2-tanks`](docs/2-tanks) |
+| Sensors on the roof ESP32 | 1 (D5, D18) | 2 (D5, D18 and D19, D21) |
+| Graph while the ground board is off | Gap | Filled in, up to 12 hours |
+
+Use the same version on both ESP32s and the phone. The 2-tank version also works with only one sensor connected.
+
+---
+
 ## 🗺️ System overview
 
-<p align="center"><img src="docs/diagrams/system-overview.png" alt="System overview" width="100%"></p>
+### 1 tank
+
+<p align="center"><img src="docs/1-tank/system-overview.png" alt="System overview with 1 tank" width="100%"></p>
+
+### 2 tanks
+
+<p align="center"><img src="docs/2-tanks/system-overview.png" alt="System overview with 2 tanks" width="100%"></p>
 
 1. The **sensor node** pings the water surface 15 times, throws away outliers and sends the distance to the controller every 2 s. Tank 2 has its own sensor on the same board; the two take turns, so they never hear each other.
 2. The **controller** decides. It starts the pump when the water drops to **110 cm** below the sensor (held for 30 s) and stops it at **40 cm** (held for 5 s).
@@ -75,9 +97,11 @@ All limits are editable from the app's **Settings → Pump controller** section.
 
 ---
 
-## 🌊 3rd floor: tank sensor node
+## 🌊 Roof: tank sensor node
 
-<p align="center"><img src="docs/diagrams/tank-sensor-wiring.png" alt="Tank sensor wiring" width="100%"></p>
+### 1 tank
+
+<p align="center"><img src="docs/1-tank/tank-sensor-wiring.png" alt="Tank sensor wiring" width="100%"></p>
 
 | JSN-SR04T pin | ESP32-DEVKIT-UE |
 |---|---|
@@ -88,9 +112,9 @@ All limits are editable from the app's **Settings → Pump controller** section.
 
 Mount the sensor pointing straight down, **at least 25 cm above the full line** (the sensor can't measure closer). Fit a wide stilling pipe under it to calm ripples. The echo is timed with an interrupt, so WiFi traffic can't skew the reading.
 
-### Second tank (optional)
+### 2 tanks: add a second sensor
 
-<p align="center"><img src="docs/diagrams/tank2-wiring.png" alt="Tank 2 sensor wiring" width="100%"></p>
+<p align="center"><img src="docs/2-tanks/tank-2-sensor-wiring.png" alt="Tank 2 sensor wiring" width="100%"></p>
 
 | JSN-SR04T #2 | ESP32-DEVKIT-UE |
 |---|---|
@@ -100,7 +124,7 @@ Mount the sensor pointing straight down, **at least 25 cm above the full line** 
 
 Then open **Settings → Tank 2** in the app, enter the diameter and depth, and use **Use reading** to fill in the sensor distances. Not connected? Tank 1 works exactly the same.
 
-### 🌙 When the ground board is off
+### 🌙 When the ground board is off (2-tank version)
 
 The roof board averages both levels every 5 minutes and keeps the last **12 hours** (also in flash, so a power cut doesn't lose them). When the ground board comes back, it gets the missing points and slots them into the graph, where they appear on a grey background. Those old readings only fill the graph and never reach the pump logic. Whether the pump ran during that time can't be known.
 
@@ -112,13 +136,31 @@ The roof board averages both levels every 5 minutes and keeps the last **12 hour
 
 ## 📱 The app
 
+### 2 tanks (v2.0)
+
 <p align="center">
-  <img src="docs/screenshots/01-home.png" width="19%" alt="Home with both tanks">
-  <img src="docs/screenshots/02-home-pump-on.png" width="19%" alt="Pump on, dark theme">
-  <img src="docs/screenshots/03-tank2-graph.png" width="19%" alt="Tank 2 level graph">
-  <img src="docs/screenshots/04-in-out.png" width="19%" alt="Water in and out">
-  <img src="docs/screenshots/05-tank2-setup.png" width="19%" alt="Tank 2 setup">
+  <img src="docs/2-tanks/screenshots/01-home.png" width="19%" alt="Home with both tanks">
+  <img src="docs/2-tanks/screenshots/02-home-pump-on.png" width="19%" alt="Pump on, dark theme">
+  <img src="docs/2-tanks/screenshots/03-tank2-graph.png" width="19%" alt="Tank 2 level graph">
+  <img src="docs/2-tanks/screenshots/04-in-out.png" width="19%" alt="Water in and out">
+  <img src="docs/2-tanks/screenshots/05-tank2-setup.png" width="19%" alt="Tank 2 setup">
 </p>
+
+### 1 tank (v1.2)
+
+<p align="center">
+  <img src="docs/1-tank/screenshots/01-home-filling.png" width="24%" alt="Home, filling">
+  <img src="docs/1-tank/screenshots/06-pump-on.png" width="24%" alt="Pump on">
+  <img src="docs/1-tank/screenshots/07-home-light.png" width="24%" alt="Light theme">
+  <img src="docs/1-tank/screenshots/02-nearly-full-warning.png" width="24%" alt="Nearly-full warning">
+</p>
+<p align="center">
+  <img src="docs/1-tank/screenshots/03-timers.png" width="24%" alt="Timers">
+  <img src="docs/1-tank/screenshots/04-history.png" width="24%" alt="History">
+  <img src="docs/1-tank/screenshots/05-settings.png" width="24%" alt="Settings">
+</p>
+
+### What it does
 
 - **Both tanks side by side:** level, litres, flow in L/h and when tank 2 will be low or full at the present rate.
 - **Pump control always under your thumb:** a fixed bar at the bottom of Home with the power button and Auto / Manual.
@@ -158,7 +200,7 @@ Libraries (Arduino IDE → Library Manager): **ESP32Servo** (Kevin Harrington), 
 
 Prefer VS Code? The ground controller folder includes a `platformio.ini`, and so does the roof folder: open the folder with the PlatformIO extension and press **Upload** (it fetches both libraries itself).
 
-For each sketch in `firmware/`:
+For each sketch in `firmware/1-tank` or `firmware/2-tanks`:
 
 ```bash
 cp secrets.example.h secrets.h   # then put your WiFi name/password in secrets.h
@@ -166,14 +208,15 @@ cp secrets.example.h secrets.h   # then put your WiFi name/password in secrets.h
 
 `secrets.h` is in `.gitignore`, so your WiFi password never ends up on GitHub.
 
-1. Flash `firmware/pump_controller_ground` → ground-floor ESP32. The Serial Monitor (115200) prints its IP.
-2. Flash `firmware/tank_sensor_3rd_floor` → 3rd-floor ESP32. It finds the controller by name (`tankpump`) or uses `SECRET_CONTROLLER_IP`.
+1. Flash `pump_controller_ground` → ground-floor ESP32. The Serial Monitor (115200) prints its IP.
+2. Flash `tank_sensor_3rd_floor` → 3rd-floor ESP32. It finds the controller by name (`tankpump`) or uses `SECRET_CONTROLLER_IP`.
 3. Reserve both boards' IPs in your router (Static DHCP), for example `.200` and `.201`.
 4. **First test with the pump's breaker OFF**: tap Start/Stop and tune the servo angles in the app.
 
 ### 2. App
 
 Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v2.0.apk`](apk/AquaTank-v2.0.apk).
+Want to build the 1-tank app instead? Its source is in `app-1-tank`: swap that folder in for `app` and build.
 In the app: Settings → turn off **Demo mode** → **Find controller automatically**.
 
 ---
@@ -200,14 +243,18 @@ In the app: Settings → turn off **Demo mode** → **Find controller automatica
 
 ```
 firmware/
-  pump_controller_ground/    ground ESP32: logic, servos, buzzer, REST API
-  tank_sensor_3rd_floor/     roof ESP32: both ultrasonic sensors, 12-hour memory
-app/                         Android app (Kotlin, Jetpack Compose, Material 3)
+  1-tank/                    original ESP32 code, one sensor
+  2-tanks/                   latest ESP32 code, two sensors + 12-hour memory
+    pump_controller_ground/  ground ESP32: logic, servos, buzzer, REST API
+    tank_sensor_3rd_floor/   roof ESP32: ultrasonic sensors → controller
+app/                         Android app 2.0, two tanks (Kotlin, Jetpack Compose, Material 3)
+app-1-tank/                  source of app 1.2, one tank
 docs/
-  diagrams/                  system, logic and wiring diagrams (PNG + SVG)
-  screenshots/               app screenshots
+  1-tank/                    diagrams and screenshots, one tank
+  2-tanks/                   diagrams and screenshots, two tanks
+  diagrams/                  ground-floor wiring and pump logic (same for both)
   WIRING.md                  detailed wiring notes
-apk/                         ready-to-install Android APK
+apk/                         ready-to-install Android APKs, v1.2 and v2.0
 ```
 
 ## ⚠️ Safety

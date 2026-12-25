@@ -4,8 +4,10 @@ Two ESP32 boards on the same home Wi-Fi:
 
 | Board | Where | Firmware | Job |
 |---|---|---|---|
-| ESP32 (30-pin) | Ground floor, at the pump starter | `firmware/pump_controller_ground` | Brain: auto/manual logic, presses the starter buttons with 2 servos, buzzer, app API |
-| ESP32-DEVKIT-UE + antenna | 3rd floor, on the tank | `firmware/tank_sensor_3rd_floor` | Measures the water in both tanks, sends it to the ground board every 2 s, remembers 12 h |
+| ESP32 (30-pin) | Ground floor, at the pump starter | `firmware/2-tanks/pump_controller_ground` | Brain: auto/manual logic, presses the starter buttons with 2 servos, buzzer, app API |
+| ESP32-DEVKIT-UE + antenna | 3rd floor, on the tank | `firmware/2-tanks/tank_sensor_3rd_floor` | Measures the water in both tanks, sends it to the ground board every 2 s, remembers 12 h |
+
+Only one tank? The original code is in `firmware/1-tank`, or use the 2-tank code and leave the second sensor off.
 
 The sensor board finds the ground board by name (`tankpump`), so no IP typing is needed between them.
 The app finds the ground board with **Settings → Find controller automatically**.
@@ -102,7 +104,7 @@ Sensor ECHO ──[1k]──┬── ESP32 D18
 
 ### Tank 2 sensor (same board)
 
-![Tank 2 wiring](diagrams/tank2-wiring.png)
+![Tank 2 wiring](2-tanks/tank-2-sensor-wiring.png)
 
 ```
 Sensor 2 VCC  ── ESP32 VN          Sensor 2 GND ── ESP32 GND

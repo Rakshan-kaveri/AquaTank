@@ -138,4 +138,4 @@
 <text x="1384" y="838" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600" fill="#94a3b8" text-anchor="start">GND</text>
 <text x="500" y="800" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="600" fill="#fbbf24" text-anchor="start">Put the three 1k resistors at the ESP32 end. Never connect ECHO straight to D21: it is 5 V.</text>
 <text x="500" y="826" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15" font-weight="500" fill="#8a9bb8" text-anchor="start">If readings jump: 100 µF across VCC and GND at the sensor board (stripe to GND).</text>
-</svg>
+<rect x="1420" y="40" width="130" height="42" rx="21" fill="#34d399" fill-opacity=".15" stroke="#34d399" stroke-width="2"/><text x="1485" y="67" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="18" font-weight="800" fill="#34d399" text-anchor="middle">2 TANKS</text></svg>
