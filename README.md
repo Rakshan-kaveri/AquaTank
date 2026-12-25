@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.2.apk"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
+  <a href="https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v2.0.apk"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
   <img src="https://img.shields.io/badge/ESP32-×2-3b82f6?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32 x2">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-a78bfa?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Compose">
   <img src="https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge" alt="MIT">
@@ -16,7 +16,9 @@
 The tank is on the roof. The pump switch is on the ground floor. Someone used to run up and down the stairs to check the level and press the button.
 AquaTank measures the water from the roof, decides on its own when to pump, and **physically presses the existing pump starter with servos**, so no mains wiring was touched.
 
-- 📡 **3rd-floor sensor node:** ESP32-DEVKIT-UE + waterproof ultrasonic sensor, measuring the water every 100 ms.
+- 📡 **Roof sensor node:** ESP32-DEVKIT-UE + two waterproof ultrasonic sensors, one per tank, each measuring every 100 ms.
+- 🪣 **Second tank:** level, litres, in/out flow and alerts. Display only: nothing ever switches a pump because of it.
+- 🌙 **No gaps at night:** when the ground board is switched off, the roof board remembers the last 12 hours and hands them over in the morning.
 - 🧠 **Ground-floor controller:** ESP32 that decides, presses the ON/OFF buttons with two MG90S servos, and plays a tune.
 - 📱 **AquaTank app:** Kotlin + Jetpack Compose, with a live animated tank, overflow guards, schedules, history and alarms.
 - 🛡️ **Safety first:** nothing switches on a single reading. Every decision has a confirmation window, and the pump stops if anything looks wrong.
@@ -27,7 +29,7 @@ AquaTank measures the water from the roof, decides on its own when to pump, and 
 
 <p align="center"><img src="docs/diagrams/system-overview.png" alt="System overview" width="100%"></p>
 
-1. The **sensor node** pings the water surface 15 times, throws away outliers and sends the distance to the controller every 2 s.
+1. The **sensor node** pings the water surface 15 times, throws away outliers and sends the distance to the controller every 2 s. Tank 2 has its own sensor on the same board; the two take turns, so they never hear each other.
 2. The **controller** decides. It starts the pump when the water drops to **110 cm** below the sensor (held for 30 s) and stops it at **40 cm** (held for 5 s).
 3. A **servo presses the starter's ON or OFF button**: one servo at a time, 120° rest → 17° press → back, then it goes limp.
 4. The **app** talks to the controller over home WiFi. You can watch the level, start or stop the pump, and change every limit.
@@ -86,6 +88,24 @@ All limits are editable from the app's **Settings → Pump controller** section.
 
 Mount the sensor pointing straight down, **at least 25 cm above the full line** (the sensor can't measure closer). Fit a wide stilling pipe under it to calm ripples. The echo is timed with an interrupt, so WiFi traffic can't skew the reading.
 
+### Second tank (optional)
+
+<p align="center"><img src="docs/diagrams/tank2-wiring.png" alt="Tank 2 sensor wiring" width="100%"></p>
+
+| JSN-SR04T #2 | ESP32-DEVKIT-UE |
+|---|---|
+| VCC / GND | **VN** / **GND** |
+| TRIG | **D19** |
+| ECHO | **D21** through its own 1k / 1k + 1k divider |
+
+Then open **Settings → Tank 2** in the app, enter the diameter and depth, and use **Use reading** to fill in the sensor distances. Not connected? Tank 1 works exactly the same.
+
+### 🌙 When the ground board is off
+
+The roof board averages both levels every 5 minutes and keeps the last **12 hours** (also in flash, so a power cut doesn't lose them). When the ground board comes back, it gets the missing points and slots them into the graph, where they appear on a grey background. Those old readings only fill the graph and never reach the pump logic. Whether the pump ran during that time can't be known.
+
+> ⚠️ Stop the pump before switching the ground board off. With the board off, nothing can press OFF when the tank is full.
+
 **This tank:** Ø 450 cm. The sensor reads 150 cm when empty and 40 cm when full, so 110 cm of water ≈ **17,495 L** at the full mark.
 
 ---
@@ -93,25 +113,24 @@ Mount the sensor pointing straight down, **at least 25 cm above the full line** 
 ## 📱 The app
 
 <p align="center">
-  <img src="docs/screenshots/01-home-filling.png" width="24%" alt="Home, filling">
-  <img src="docs/screenshots/02-nearly-full-warning.png" width="24%" alt="Nearly-full warning">
-  <img src="docs/screenshots/03-timers.png" width="24%" alt="Timers">
-  <img src="docs/screenshots/04-history.png" width="24%" alt="History">
-</p>
-<p align="center">
-  <img src="docs/screenshots/06-pump-on.png" width="24%" alt="Pump on">
-  <img src="docs/screenshots/07-home-light.png" width="24%" alt="Light theme">
-  <img src="docs/screenshots/05-settings.png" width="24%" alt="Settings">
+  <img src="docs/screenshots/01-home.png" width="19%" alt="Home with both tanks">
+  <img src="docs/screenshots/02-home-pump-on.png" width="19%" alt="Pump on, dark theme">
+  <img src="docs/screenshots/03-tank2-graph.png" width="19%" alt="Tank 2 level graph">
+  <img src="docs/screenshots/04-in-out.png" width="19%" alt="Water in and out">
+  <img src="docs/screenshots/05-tank2-setup.png" width="19%" alt="Tank 2 setup">
 </p>
 
-- **Live tank** with two-layer waves, bubbles while filling and real sloshing physics: tilt the phone or tap the tank.
+- **Both tanks side by side:** level, litres, flow in L/h and when tank 2 will be low or full at the present rate.
+- **Pump control always under your thumb:** a fixed bar at the bottom of Home with the power button and Auto / Manual.
+- **Graphs for each tank:** level, plus litres in and out per hour or per day.
+- **Alerts:** low water in either tank, tank 2 full (optional), alarms and sensor problems, also about every 15 minutes while the app is closed.
+- **Live tanks** with two-layer waves, bubbles while filling and real sloshing physics: tilt the phone or tap the tank.
 - **Big power button** with overflow guards (nearly-full warning, "will overflow" confirmation with a timed run).
-- **Status chips** for WiFi, controller, sensor health and signal strength, plus a banner when the sensor misbehaves.
+- **Connection details:** tap the line under the title for WiFi, controller, sensor health and signal strength.
 - **Timers:** quiet hours and pump schedules stored *on the controller*. Reminders are notifications on the phone.
-- **History:** live level chart, the controller's own log and app events.
 - **Settings:** find the controller automatically on your WiFi, tank levels in cm, glitch protection, safety limits, servo angles and the buzzer.
 - **Demo mode:** a simulated tank, so you can try everything without hardware.
-- **Water level history:** the ground controller records the level every 5 minutes for 7 days (saved to flash), plus every pump ON/OFF and who did it. The app's History tab draws it over 24 h / 3 days / 7 days / 30 days, shades pump runs by source (App, Auto, Schedule, Hand start…), highlights water from another pipe, and totals litres from the pump vs the other pipe.
+- **Water level history:** the ground controller records both levels every 5 minutes for 7 days (saved to flash), plus every pump ON/OFF and who did it. The app's Graphs tab draws it over 24 h / 3 days / 7 days / 30 days, shades pump runs by source (App, Auto, Schedule, Hand start…), highlights water from another pipe, and totals litres from the pump vs the other pipe.
 - **Other pipe vs hand start:** while the pump is OFF, rises up to a set level (default 93%) are treated as another water source; a rise past it means the pump was started by hand, so the controller tracks it and stops it at full.
 - **Overflow guard:** if someone starts the pump by hand and the water passes the full mark while still rising, the controller presses OFF once (and raises an alarm if the level keeps climbing).
 - **Use it from anywhere:** on the home WiFi it talks to the controller directly; away from home it goes through [Tailscale](https://tailscale.com) automatically. No port forwarding, nothing on the ESP32s changes.
@@ -127,7 +146,7 @@ The ESP32s can't run Tailscale, so an always-on device at home (PC, old phone or
 
 An exit node on its own isn't enough: it only carries internet traffic, not traffic to devices on the home LAN. The app shows how it's connected (*Home WiFi* or *Remote · Tailscale*) and says exactly what's missing when it can't reach home.
 
-**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v1.2.apk)** (Android 8.0+), or build it yourself in Android Studio.
+**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v2.0.apk)** (Android 8.0+), or build it yourself in Android Studio.
 
 ---
 
@@ -137,7 +156,7 @@ An exit node on its own isn't enough: it only carries internet traffic, not traf
 
 Libraries (Arduino IDE → Library Manager): **ESP32Servo** (Kevin Harrington), **ArduinoJson v7** (Benoit Blanchon). Board: **ESP32 Dev Module**.
 
-Prefer VS Code? The ground controller folder includes a `platformio.ini`: open `firmware/pump_controller_ground` with the PlatformIO extension and press **Upload** (it fetches both libraries itself).
+Prefer VS Code? The ground controller folder includes a `platformio.ini`, and so does the roof folder: open the folder with the PlatformIO extension and press **Upload** (it fetches both libraries itself).
 
 For each sketch in `firmware/`:
 
@@ -154,7 +173,7 @@ cp secrets.example.h secrets.h   # then put your WiFi name/password in secrets.h
 
 ### 2. App
 
-Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v1.2.apk`](apk/AquaTank-v1.2.apk).
+Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v2.0.apk`](apk/AquaTank-v2.0.apk).
 In the app: Settings → turn off **Demo mode** → **Find controller automatically**.
 
 ---
@@ -163,7 +182,7 @@ In the app: Settings → turn off **Demo mode** → **Find controller automatica
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/api/status` | Level (cm, %), pump, auto mode, alarm, sensor health |
+| `GET` | `/api/status` | Both tanks (cm, %), pump, auto mode, alarm, sensor health |
 | `POST` | `/api/pump/start` | `{"force":false}` → `200`, or `409 {"needConfirm":"near\|full\|nosensor"}` |
 | `POST` | `/api/pump/stop` | Stop |
 | `POST` | `/api/auto` | `{"enabled":true}` |
@@ -171,7 +190,9 @@ In the app: Settings → turn off **Demo mode** → **Find controller automatica
 | `POST` | `/api/pump/assume` | Correct the pump state without pressing anything |
 | `POST` | `/api/alarm/clear` | Clear an alarm |
 | `GET` | `/api/log` | Controller event log |
-| `POST` | `/api/sensor` | Used by the sensor node |
+| `GET` | `/api/history?since=t` | Both levels every 5 minutes for 7 days, plus pump ON/OFF |
+| `POST` | `/api/sensor` | Used by the roof board every 2 s (both tanks) |
+| `POST` | `/api/backfill` | Used by the roof board to hand over missed points |
 
 ---
 
@@ -180,7 +201,7 @@ In the app: Settings → turn off **Demo mode** → **Find controller automatica
 ```
 firmware/
   pump_controller_ground/    ground ESP32: logic, servos, buzzer, REST API
-  tank_sensor_3rd_floor/     3rd-floor ESP32: ultrasonic measurement → controller
+  tank_sensor_3rd_floor/     roof ESP32: both ultrasonic sensors, 12-hour memory
 app/                         Android app (Kotlin, Jetpack Compose, Material 3)
 docs/
   diagrams/                  system, logic and wiring diagrams (PNG + SVG)

@@ -1,5 +1,6 @@
 package com.rakshan.aquatank.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -53,6 +56,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -110,14 +115,51 @@ fun EmptyHint(text: String) {
     }
 }
 
+/** A settings group that shows one line until it is tapped. */
 @Composable
-fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun ExpandCard(icon: ImageVector, title: String, summary: String, open: Boolean, onToggle: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-            content()
+        Column {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (!open) Text(
+                        summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (open) "Close" else "Open", tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(open) {
+                Column(
+                    Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), content = content
+                )
+            }
         }
     }
+}
+
+/** A small heading inside an [ExpandCard]. */
+@Composable
+fun GroupTitle(text: String) {
+    Text(
+        text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp)
+    )
+}
+
+@Composable
+fun HelpText(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -156,7 +198,8 @@ fun StatusChip(icon: ImageVector, text: String, color: Color, pulse: Boolean = f
 
 /** Big round power button with a pulsing glow while the pump runs. */
 @Composable
-fun PumpButton(on: Boolean, enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
+fun PumpButton(on: Boolean, enabled: Boolean, busy: Boolean, diameter: Dp = 106.dp, onClick: () -> Unit) {
+    val outer = diameter * 1.4f
     val haptic = LocalHapticFeedback.current
     val primary = MaterialTheme.colorScheme.primary
     val inf = rememberInfiniteTransition(label = "glow")
@@ -172,9 +215,9 @@ fun PumpButton(on: Boolean, enabled: Boolean, busy: Boolean, onClick: () -> Unit
     )
     val scale by animateFloatAsState(if (on) 1f else 0.94f, spring(dampingRatio = 0.4f), label = "btnScale")
 
-    Box(Modifier.size(156.dp).alpha(if (enabled) 1f else 0.45f), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(outer).alpha(if (enabled) 1f else 0.45f), contentAlignment = Alignment.Center) {
         if (on) {
-            Canvas(Modifier.size(156.dp)) {
+            Canvas(Modifier.size(outer)) {
                 val r = size.minDimension / 2f
                 drawCircle(primary.copy(alpha = 0.35f * (1f - pulse)), radius = r * (0.66f + 0.34f * pulse))
                 drawCircle(primary.copy(alpha = 0.14f), radius = r * 0.74f)
@@ -182,7 +225,7 @@ fun PumpButton(on: Boolean, enabled: Boolean, busy: Boolean, onClick: () -> Unit
         }
         Box(
             Modifier
-                .size(106.dp)
+                .size(diameter)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -190,20 +233,20 @@ fun PumpButton(on: Boolean, enabled: Boolean, busy: Boolean, onClick: () -> Unit
                 .shadow(if (on) 18.dp else 3.dp, CircleShape, ambientColor = primary, spotColor = primary)
                 .clip(CircleShape)
                 .background(bg)
-                .clickable(enabled = !busy) {
+                .clickable(enabled = enabled && !busy) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onClick()
                 },
             contentAlignment = Alignment.Center
         ) {
             if (busy) {
-                CircularProgressIndicator(color = fg, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+                CircularProgressIndicator(color = fg, strokeWidth = 3.dp, modifier = Modifier.size(diameter * 0.34f))
             } else {
                 Icon(
                     Icons.Rounded.PowerSettingsNew,
                     contentDescription = if (on) "Turn pump off" else "Turn pump on",
                     tint = fg,
-                    modifier = Modifier.size(50.dp)
+                    modifier = Modifier.size(diameter * 0.46f)
                 )
             }
         }

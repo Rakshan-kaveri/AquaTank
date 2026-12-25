@@ -25,6 +25,11 @@ class SettingsStore(private val context: Context) {
         val LITERS = intPreferencesKey("liters")
         val ALERTS = booleanPreferencesKey("alerts")
         val REMINDERS = stringPreferencesKey("reminders")
+        val NAME1 = stringPreferencesKey("tank1_name")
+        val NAME2 = stringPreferencesKey("tank2_name")
+        val T2_LOW = booleanPreferencesKey("tank2_low_alerts")
+        val T2_FULL = booleanPreferencesKey("tank2_full_alerts")
+        val BACKGROUND = booleanPreferencesKey("background_check")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data
@@ -41,6 +46,11 @@ class SettingsStore(private val context: Context) {
             tankLiters = p[K.LITERS]?.takeIf { it != 1000 } ?: d.tankLiters,
             alertsEnabled = p[K.ALERTS] ?: d.alertsEnabled,
             reminders = JsonCodec.remindersFromJson(p[K.REMINDERS]),
+            tank1Name = p[K.NAME1]?.ifBlank { null } ?: d.tank1Name,
+            tank2Name = p[K.NAME2]?.ifBlank { null } ?: d.tank2Name,
+            tank2LowAlerts = p[K.T2_LOW] ?: d.tank2LowAlerts,
+            tank2FullAlerts = p[K.T2_FULL] ?: d.tank2FullAlerts,
+            backgroundCheck = p[K.BACKGROUND] ?: d.backgroundCheck,
         )
     }
 
@@ -53,6 +63,11 @@ class SettingsStore(private val context: Context) {
             p[K.LITERS] = n.tankLiters
             p[K.ALERTS] = n.alertsEnabled
             p[K.REMINDERS] = JsonCodec.remindersToJson(n.reminders)
+            p[K.NAME1] = n.tank1Name
+            p[K.NAME2] = n.tank2Name
+            p[K.T2_LOW] = n.tank2LowAlerts
+            p[K.T2_FULL] = n.tank2FullAlerts
+            p[K.BACKGROUND] = n.backgroundCheck
         }
     }
 }

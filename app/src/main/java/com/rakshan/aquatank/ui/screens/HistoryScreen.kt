@@ -26,6 +26,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.horizontalScroll
@@ -33,7 +36,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.rakshan.aquatank.ui.components.FlowChart
+import com.rakshan.aquatank.ui.components.flowBucketS
+import com.rakshan.aquatank.ui.components.flowBuckets
 import com.rakshan.aquatank.ui.components.HistoryActivityList
 import com.rakshan.aquatank.ui.components.HistoryLegend
 import com.rakshan.aquatank.ui.components.HistoryReadout
@@ -58,6 +65,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rakshan.aquatank.MainViewModel
 import com.rakshan.aquatank.UiState
@@ -66,67 +74,93 @@ import com.rakshan.aquatank.data.EventKind
 import com.rakshan.aquatank.data.LevelPoint
 import com.rakshan.aquatank.data.LogEvent
 import com.rakshan.aquatank.ui.components.EmptyHint
-import com.rakshan.aquatank.ui.components.ScreenTitle
 import com.rakshan.aquatank.ui.components.SectionHeader
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private val timeFmt = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HistoryScreen(state: UiState, vm: MainViewModel) {
+fun HistoryScreen(state: UiState, vm: MainViewModel, tank: Int, onTank: (Int) -> Unit) {
+    var showLogs by rememberSaveable { mutableStateOf(false) }
+    // fetch new points when the screen opens (throttled inside the view model)
+    LaunchedEffect(state.deviceOnline) { if (state.deviceOnline) vm.syncHistory() }
+
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { ScreenTitle("History", "Water level over days with every pump run, the controller's own log and app events.") }
-
-        item { LongHistoryCard(state, vm) }
-
         item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Graphs", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (state.historyLoading) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+                else IconButton(onClick = { vm.syncHistory(force = true) }, enabled = state.deviceOnline) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh graphs")
+                }
+            }
+        }
+        item {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                listOf(state.settings.tank1Name, state.settings.tank2Name).forEachIndexed { i, name ->
+                    SegmentedButton(
+                        selected = tank == i, onClick = { onTank(i) },
+                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 2)
+                    ) { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                ranges.forEach { (hours, label) ->
+                    FilterChip(selected = state.historyRangeH == hours, onClick = { vm.setHistoryRange(hours) }, label = { Text(label) })
+                }
+            }
+        }
+        item { TankGraphs(state, tank) }
+
+        if (tank == 0) item {
             Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Live · last 10 minutes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Live, last 10 minutes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if (state.history.size < 2) {
                         Text("Collecting data…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    LevelChart(state.history, state.startPct, state.stopPct, Modifier.fillMaxWidth().height(220.dp))
-                    val levels = state.history.map { it.level }
-                    if (levels.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Stat("Now", "${state.level.roundToInt()}%")
-                            Stat("Min", "${levels.min().roundToInt()}%")
-                            Stat("Max", "${levels.max().roundToInt()}%")
-                            Stat("Pump starts", "${state.events.count { it.text.startsWith("Pump turned ON") }}")
-                        }
+                    LevelChart(state.history, state.startPct, state.stopPct, Modifier.fillMaxWidth().height(180.dp))
+                }
+            }
+        }
+
+        item {
+            SectionHeader("Logs") {
+                TextButton(onClick = { showLogs = !showLogs; if (showLogs && state.deviceOnline) vm.refreshControllerLog() }) {
+                    Text(if (showLogs) "Hide" else "Show")
+                }
+            }
+        }
+        if (showLogs) {
+            item {
+                SectionHeader("Controller") {
+                    TextButton(onClick = { vm.refreshControllerLog() }, enabled = state.deviceOnline && !state.logLoading) {
+                        Text(if (state.logLoading) "Loading…" else "Refresh")
                     }
                 }
             }
-        }
-
-        item {
-            SectionHeader("Controller log") {
-                TextButton(onClick = { vm.refreshControllerLog() }, enabled = state.deviceOnline && !state.logLoading) {
-                    Text(if (state.logLoading) "Loading…" else if (state.controllerLog.isEmpty()) "Load" else "Refresh")
+            if (state.controllerLog.isEmpty()) {
+                item { EmptyHint("What the controller itself did: pump on/off with the reason, skipped schedules, alarms, filled gaps.") }
+            }
+            items(state.controllerLog.take(40)) { e -> ControllerLogRow(e, state.uptimeSec) }
+            item {
+                SectionHeader("This app") {
+                    if (state.events.isNotEmpty()) TextButton(onClick = { vm.clearLog() }) { Text("Clear") }
                 }
             }
+            if (state.events.isEmpty()) item { EmptyHint("Nothing yet. Pump changes, alerts and connection events show up here.") }
+            items(state.events, key = { it.id }) { e -> EventRow(e) }
         }
-        if (state.controllerLog.isEmpty()) {
-            item { EmptyHint("What the controller itself did: pump on/off with the reason, skipped schedules, alarms. Tap Load.") }
-        }
-        items(state.controllerLog.take(40)) { e -> ControllerLogRow(e, state.uptimeSec) }
-
-        item {
-            SectionHeader("App activity") {
-                if (state.events.isNotEmpty()) TextButton(onClick = { vm.clearLog() }) { Text("Clear") }
-            }
-        }
-        if (state.events.isEmpty()) item { EmptyHint("Nothing yet. Pump changes, alerts and connection events show up here.") }
-        items(state.events, key = { it.id }) { e -> EventRow(e) }
     }
 }
 
@@ -152,14 +186,6 @@ private fun ControllerLogRow(e: ControllerLogEntry, uptimeNow: Long?) {
                 Text(whenText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-}
-
-@Composable
-private fun Stat(label: String, value: String) {
-    Column {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -244,72 +270,76 @@ private fun LevelChart(points: List<LevelPoint>, low: Int, high: Int, modifier: 
 
 private val ranges = listOf(24 to "24 h", 72 to "3 days", 168 to "7 days", 720 to "30 days")
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Level curve, litres in and out, and what filled the tank, for one tank and the chosen time range. */
 @Composable
-private fun LongHistoryCard(state: UiState, vm: MainViewModel) {
-    // fetch new points when the screen opens (throttled inside the view model)
-    LaunchedEffect(state.deviceOnline) { if (state.deviceOnline) vm.syncHistory() }
-    val h = state.levelHistory
+private fun TankGraphs(state: UiState, tank: Int) {
+    val raw = state.levelHistory
+    val cfg2 = state.tank2Config
     val rangeH = state.historyRangeH
-    var selectedT by remember(rangeH) { mutableStateOf<Long?>(null) }
     val nowS = System.currentTimeMillis() / 1000
+    var selectedT by remember(rangeH, tank) { mutableStateOf<Long?>(null) }
+    val h = remember(raw, cfg2, tank) { if (tank == 0) raw else if (cfg2 != null) raw?.asTank2(cfg2) else null }
+    val litresPerCm = if (tank == 0) state.settings.tankLiters / ((raw?.let { it.emptyCm - it.fullCm } ?: 110f).coerceAtLeast(1f)) else cfg2?.litresPerCm ?: 0f
 
-    Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Water level history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (state.historyLoading) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    IconButton(onClick = { vm.syncHistory(force = true) }, enabled = state.deviceOnline) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh history")
-                    }
-                }
+    if (h == null || h.points.none { it.distCm != null }) {
+        EmptyHint(
+            when {
+                tank == 1 && cfg2 == null -> "${state.settings.tank2Name} isn't set up yet. Enter its size in Settings."
+                state.historyLoading -> "Loading the history from the controller…"
+                state.historyError != null -> state.historyError
+                !state.deviceOnline -> "Connect to the controller to load its history."
+                else -> "No history yet. A point is added every 5 minutes."
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                ranges.forEach { (hours, label) ->
-                    FilterChip(selected = rangeH == hours, onClick = { vm.setHistoryRange(hours) }, label = { Text(label) })
-                }
-            }
-            if (h == null || h.points.isEmpty()) {
-                Text(
-                    when {
-                        state.historyLoading -> "Loading the history from the controller…"
-                        state.historyError != null -> state.historyError ?: ""
-                        !state.deviceOnline -> "Connect to the controller to load its history."
-                        else -> "No history yet. The controller adds a point every 5 minutes."
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                val view = remember(h, rangeH, nowS / 60) { HistoryView(h, nowS - rangeH * 3600L, nowS, nowS) }
+        )
+        return
+    }
+    val view = remember(h, rangeH, nowS / 60) { HistoryView(h, nowS - rangeH * 3600L, nowS, nowS) }
+    val bucketS = flowBucketS(rangeH)
+    val flow = remember(h, rangeH, litresPerCm, nowS / 300) { flowBuckets(h, litresPerCm, nowS - rangeH * 3600L, nowS, bucketS) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Water level", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 LevelHistoryChart(
                     view = view,
-                    autoStartPct = state.startPct.toFloat(),
-                    otherPipeMaxPct = state.config?.otherPipeMaxPct,
+                    autoStartPct = if (tank == 0) state.startPct.toFloat() else cfg2?.lowPct?.toFloat(),
+                    otherPipeMaxPct = if (tank == 0) state.config?.otherPipeMaxPct else null,
                     selectedT = selectedT,
                     onSelect = { selectedT = it },
-                    modifier = Modifier.fillMaxWidth().height(240.dp),
+                    modifier = Modifier.fillMaxWidth().height(230.dp),
                 )
-                HistoryReadout(view, selectedT)
+                HistoryReadout(view, selectedT, hasPump = tank == 0)
                 HistoryLegend(
                     sources = view.runsInRange().map { it.startedBy }.toSortedSet(compareBy { it.code }),
                     showOther = view.fillsInRange().isNotEmpty(),
+                    showOff = view.offSpans.isNotEmpty(),
+                    fillLabel = if (tank == 0) "Other pipe" else "Filling",
                 )
                 Text(
-                    "Shaded = pump ON (colour shows who started it). Teal line = water from the other pipe. " +
-                        "Red dashes = auto start" + (state.config?.otherPipeMaxPct?.let { ", teal dots = other pipe limit ($it%)" } ?: "") +
-                        ". Touch or drag the graph to read any moment.",
+                    (if (tank == 0) "Red dashes = auto start" + (state.config?.otherPipeMaxPct?.let { ", teal dots = other pipe limit ($it%)" } ?: "") + "."
+                    else "Red dashes = low alert.") +
+                        (if (view.offSpans.isNotEmpty()) " Grey = controller off, level remembered by the roof board." else "") +
+                        " Touch or drag to read any moment.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                HistorySummary(view, state.settings.tankLiters)
                 state.historyError?.let { err ->
                     Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                Text("Activity", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                HistoryActivityList(view)
+            }
+        }
+        Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Water in and out", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                FlowChart(flow, bucketS)
+            }
+        }
+        Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (tank == 0) "Pump and fills" else "Fills", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (tank == 0) HistorySummary(view, state.settings.tankLiters)
+                HistoryActivityList(view, hasPump = tank == 0)
             }
         }
     }

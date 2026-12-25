@@ -29,6 +29,10 @@ import com.rakshan.aquatank.data.LevelHistory
 import com.rakshan.aquatank.data.NoHistoryError
 import com.rakshan.aquatank.data.levelPctFor
 import com.rakshan.aquatank.data.newId
+import com.rakshan.aquatank.data.Tank2Config
+import com.rakshan.aquatank.data.Tank2Status
+import com.rakshan.aquatank.system.TankAlerts
+import com.rakshan.aquatank.system.TankCheckJob
 import com.rakshan.aquatank.system.Notifier
 import com.rakshan.aquatank.system.ReminderScheduler
 import kotlinx.coroutines.delay
@@ -107,6 +111,9 @@ data class UiState(
     val autoMode: Boolean get() = status?.autoEnabled ?: (config?.autoEnabled ?: true)
     val sensorOnline: Boolean get() = status?.sensorOnline == true
     val sensorUsable: Boolean get() = status?.usable == true || status?.sensorState == SensorState.CLOSE
+    val tank2: Tank2Status? get() = status?.tank2
+    /** Tank 2's shape from whichever source is freshest; null = never set up or older firmware. */
+    val tank2Config: Tank2Config? get() = (status?.tank2?.config ?: config?.tank2 ?: levelHistory?.tank2)?.takeIf { it.enabled }
     val rssi: Int? get() = status?.rssi
     val uptimeSec: Long? get() = status?.uptimeSec
 
@@ -180,6 +187,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (p == null || p.reminders != s.reminders) {
                     ReminderScheduler.sync(ctx, p?.reminders ?: emptyList(), s.reminders)
                 }
+                TankCheckJob.sync(ctx, s)
                 prev = s
                 _state.update { it.copy(settings = s, settingsLoaded = true) }
                 if (p == null || p.demoMode != s.demoMode || p.deviceIp != s.deviceIp) {
@@ -385,20 +393,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (s.alertsEnabled) Notifier.show(ctx, Notifier.CH_ALERTS, "Pump stopped", "Reason: ${st.reason}.")
                 }
             }
-            if (st.alarm != null && st.alarm != old.alarm) {
-                alert("Pump alarm", st.alarm)
-            }
-            val wasLow = old.distCm != null && old.distCm >= old.startCm
-            val nowLow = st.distCm != null && st.distCm >= st.startCm
-            if (!wasLow && nowLow && s.alertsEnabled) {
-                alert("Tank running low", "Water is ${st.distCm?.toInt()} cm below the sensor.")
-            }
-            if (old.sensorOnline && !st.sensorOnline) {
-                log("Tank sensor went offline", EventKind.ERROR)
-                if (s.alertsEnabled) Notifier.show(ctx, Notifier.CH_ALERTS, "Tank sensor offline", "The 3rd-floor sensor stopped reporting.")
-            }
-            if (!old.sensorOnline && st.sensorOnline) log("Tank sensor back online", EventKind.INFO)
+            if (old.sensorOnline && !st.sensorOnline) log("Roof sensor went offline", EventKind.ERROR)
+            if (!old.sensorOnline && st.sensorOnline) log("Roof sensor back online", EventKind.INFO)
         }
+        TankAlerts.check(ctx, st, s).forEach { alert(it.title, it.text) }
+        // the roof board just handed over a night's readings: fetch them now
+        val gapFilled = st.filledAt > 0 && st.filledAt != old?.filledAt
 
         val history = st.levelPct?.let { (before.history + LevelPoint(now, it)).takeLast(MAX_HISTORY) } ?: before.history
         val m = PENDING_RE.matchEntire(st.pending.trim())
@@ -419,6 +419,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 pendingTick = pendingTick,
                 forcedTick = smooth(before.forcedTick, st.forcedLeftS, now),
                 scheduleTick = smooth(before.scheduleTick, st.scheduleLeftS, now),
+                historySyncedMs = if (gapFilled) 0L else it.historySyncedMs,
             )
         }
     }
@@ -558,6 +559,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Saves tank 2's shape without touching anything about the pump. */
+    fun saveTank2(c: Tank2Config) {
+        c.validate()?.let { toast(it); return }
+        if (!_state.value.deviceOnline) { toast(_state.value.offlineReason ?: "Controller is offline"); return }
+        _state.update { it.copy(savingConfig = true) }
+        viewModelScope.launch {
+            runCatching { device.saveTank2(c) }
+                .onSuccess { cfg ->
+                    _state.update { it.copy(config = cfg, savingConfig = false) }
+                    toast("${_state.value.settings.tank2Name} saved")
+                }
+                .onFailure { e -> _state.update { it.copy(savingConfig = false) }; toast(friendly(e, command = true)) }
+            refresh(wait = true)
+        }
+    }
+
     fun resetConfig() {
         viewModelScope.launch {
             runCatching { device.resetConfig() }
@@ -683,8 +700,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(historyLoading = true, historySyncedMs = nowMs) }
         viewModelScope.launch {
             val have = _state.value.levelHistory
-            // re-fetch the last hour too, in case a point was still being filled in last time
-            val since = have?.lastT?.let { (it - 3600).coerceAtLeast(0) } ?: 0L
+            // Always look back 13 h: the roof board can fill in up to 12 h of older points after a night off.
+            // Phones that only have tank 1's history (from app 1.x) fetch the whole week once.
+            val firstTank2 = _state.value.tank2 != null && have?.tank2 == null
+            val since = if (have == null || firstTank2) 0L else (have.lastT - 13 * 3600).coerceAtLeast(0)
             runCatching { device.history(since) }
                 .onSuccess { fresh ->
                     if (historyKey != key) return@onSuccess

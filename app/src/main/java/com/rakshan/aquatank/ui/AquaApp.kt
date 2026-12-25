@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,13 +52,15 @@ import kotlin.math.roundToInt
 private enum class Tab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
     TIMERS("Timers", Icons.Rounded.Timer),
-    HISTORY("History", Icons.Rounded.ShowChart),
+    HISTORY("Graphs", Icons.Rounded.ShowChart),
     SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
 @Composable
 fun AquaApp(vm: MainViewModel, state: UiState, isDark: Boolean) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var graphTank by rememberSaveable { mutableIntStateOf(0) }          // 0 = tank 1, 1 = tank 2
+    var settingsOpen by rememberSaveable { mutableStateOf("") }          // which settings group is unfolded
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(state.message) {
@@ -89,10 +92,14 @@ fun AquaApp(vm: MainViewModel, state: UiState, isDark: Boolean) {
                 label = "tabs"
             ) { t ->
                 when (t) {
-                    Tab.HOME -> HomeScreen(state, vm, isDark)
+                    Tab.HOME -> HomeScreen(
+                        state, vm, isDark,
+                        onOpenGraph = { graphTank = it; tab = Tab.HISTORY },
+                        onSetupTank2 = { settingsOpen = "tank2"; tab = Tab.SETTINGS },
+                    )
                     Tab.TIMERS -> TimersScreen(state, vm)
-                    Tab.HISTORY -> HistoryScreen(state, vm)
-                    Tab.SETTINGS -> SettingsScreen(state, vm)
+                    Tab.HISTORY -> HistoryScreen(state, vm, graphTank) { graphTank = it }
+                    Tab.SETTINGS -> SettingsScreen(state, vm, settingsOpen) { settingsOpen = it }
                 }
             }
         }

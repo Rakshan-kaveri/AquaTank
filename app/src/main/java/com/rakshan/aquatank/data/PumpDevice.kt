@@ -21,6 +21,7 @@ interface PumpDevice {
     suspend fun setAuto(enabled: Boolean)
     suspend fun getConfig(): ControllerConfig
     suspend fun saveConfig(config: ControllerConfig): ControllerConfig
+    suspend fun saveTank2(config: Tank2Config): ControllerConfig
     suspend fun resetConfig()
     suspend fun assumePump(on: Boolean)
     suspend fun clearAlarm()
@@ -40,6 +41,7 @@ class NoHistoryError : Exception("The controller keeps no level history yet. Fla
  *   POST /api/pump/start        {"force":false} -> 200, or 409 {"needConfirm":"full|near|nosensor",...}
  *   POST /api/pump/stop
  *   POST /api/auto              {"enabled":true}
+ *   GET  /api/history?since=t   level of both tanks every 5 minutes, plus pump ON/OFF
  *   GET  /api/settings, POST /api/settings, POST /api/settings/reset
  *   POST /api/pump/assume       {"on":true}  (fix the app's idea of the pump state, presses nothing)
  *   POST /api/alarm/clear, POST /api/servo/test-off, GET /api/log, GET /api/hello
@@ -170,6 +172,12 @@ class HttpPumpDevice(ip: String) : PumpDevice {
         return r.json.optJSONObject("settings")?.let { JsonCodec.configFromJson(it) } ?: config
     }
 
+    /** Sends only tank 2's numbers, so it can never disturb the pump settings. */
+    override suspend fun saveTank2(config: Tank2Config): ControllerConfig {
+        val r = post("/api/settings", JSONObject().put("t2", JsonCodec.tank2ToJson(config)))
+        return r.json.optJSONObject("settings")?.let { JsonCodec.configFromJson(it) } ?: getConfig()
+    }
+
     override suspend fun resetConfig() { post("/api/settings/reset") }
 
     override suspend fun assumePump(on: Boolean) { post("/api/pump/assume", JSONObject().put("on", on)) }
@@ -207,7 +215,9 @@ class HttpPumpDevice(ip: String) : PumpDevice {
  * Uses the same rules as the real firmware (distances in cm, confirm prompts, auto start/stop).
  */
 class DemoPumpDevice : PumpDevice {
-    private var config = ControllerConfig(handDetect = true, otherPipeMaxPct = 93)
+    private var config = ControllerConfig(handDetect = true, otherPipeMaxPct = 93, tank2 = Tank2Config(true, 130f, 30f, 180f, 25))
+    private var dist2 = 62f
+    private var fill2 = false
     private var dist = 95f
     private var pump = false
     private var pumpSince = 0L
@@ -245,6 +255,13 @@ class DemoPumpDevice : PumpDevice {
         val drainCmPerS = 0.06f + if (now < usageBurstUntil) 0.5f else 0f
         val fillCmPerS = if (pump) 0.9f else 0f
         dist = (dist + (drainCmPerS - fillCmPerS) * dt).coerceIn(15f, config.emptyCm)
+
+        // tank 2: slowly used, refilled by something the app doesn't control
+        config.tank2?.let { t ->
+            if (dist2 >= t.emptyCm - 20f) fill2 = true
+            if (dist2 <= t.fullCm + 2f) fill2 = false
+            dist2 = (dist2 + (if (fill2) -0.25f else 0.04f) * dt).coerceIn(20f, t.emptyCm)
+        }
 
         val c = config
         val forced = forcedUntil > now
@@ -297,6 +314,15 @@ class DemoPumpDevice : PumpDevice {
                 rssi = -55 + Random.nextInt(-3, 4),
                 emptyCm = c.emptyCm, fullCm = c.fullCm, startCm = c.startCm, stopCm = c.stopCm,
                 nearCm = c.nearCm, overrideMaxMin = c.overrideMaxMin,
+                tank2 = c.tank2?.let { t ->
+                    val pct = levelPctFor(dist2, t.emptyCm, t.fullCm)
+                    Tank2Status(
+                        config = t, present = true, online = true, sensorState = SensorState.OK,
+                        distCm = dist2, levelPct = pct, ageS = 1, spreadCm = 0.5f, goodPings = 14,
+                        rateCmH = if (fill2) 22f else -3.5f, low = t.enabled && pct <= t.lowPct,
+                    )
+                },
+                firmware = "demo",
             )
         }
     }
@@ -325,11 +351,18 @@ class DemoPumpDevice : PumpDevice {
     override suspend fun saveConfig(config: ControllerConfig): ControllerConfig {
         delay(200)
         config.validate()?.let { throw ControllerError(it) }
-        this.config = config
+        this.config = config.copy(tank2 = config.tank2 ?: this.config.tank2)
         addLog("Settings saved")
-        return config
+        return this.config
     }
-    override suspend fun resetConfig() { delay(100); config = ControllerConfig(); addLog("Settings reset to defaults") }
+    override suspend fun saveTank2(config: Tank2Config): ControllerConfig {
+        delay(200)
+        config.validate()?.let { throw ControllerError(it) }
+        this.config = this.config.copy(tank2 = config)
+        addLog("Settings saved")
+        return this.config
+    }
+    override suspend fun resetConfig() { delay(100); config = ControllerConfig(handDetect = true, otherPipeMaxPct = 93, tank2 = config.tank2); addLog("Settings reset to defaults") }
     override suspend fun assumePump(on: Boolean) { synchronized(this) { pump = on; if (on) { pumpSince = System.currentTimeMillis(); startDist = dist; reason = "set from app" } } }
     override suspend fun clearAlarm() { alarm = null }
     override suspend fun testOffPress() { delay(150); synchronized(this) { turnOff("test press") } }
@@ -344,6 +377,8 @@ class DemoPumpDevice : PumpDevice {
         val pts = ArrayList<HistoryPoint>()
         val evs = ArrayList<PumpEventRec>()
         var dist = 70f
+        var d2 = 60f
+        var filling2 = false
         var pumpSrc: PumpSource? = null
         val rnd = java.util.Random(7)
         var t = start
@@ -354,6 +389,12 @@ class DemoPumpDevice : PumpDevice {
             val use = when { hour in 6.0..9.0 -> 0.9f; hour in 18.0..21.0 -> 0.7f; hour in 9.0..18.0 -> 0.3f; else -> 0.05f }
             dist += use * (0.6f + rnd.nextFloat() * 0.8f)
             // the other pipe runs early morning on alternate days, stops by itself around 92%
+            // tank 2: used in the day, refilled every other evening
+            if (hour in 20.0..20.1 && day % 2 == 0) filling2 = true
+            d2 += use * 0.55f * (0.6f + rnd.nextFloat() * 0.8f)
+            if (filling2) { d2 -= 3.4f; if (d2 <= 33f) filling2 = false }
+            d2 = d2.coerceIn(30f, 128f)
+            val off = hour >= 22.5 || hour < 5.5          // controller switched off at night
             val otherOn = day % 2 == 1 && hour in 4.5..6.0 && levelPctFor(dist, 150f, 40f) < 92f
             if (otherOn) dist -= 1.1f
             // pump: auto when low, a 6:30 schedule on day 3, a hand start on day 5 evening
@@ -372,13 +413,13 @@ class DemoPumpDevice : PumpDevice {
                 if (dist <= 40f) {
                     dist = 40f + rnd.nextFloat() * 0.4f
                     evs += PumpEventRec(t + 120, false, PumpSource.FULL); pumpSrc = null
-                    pts += HistoryPoint(t, dist, true, evs[evs.size - 2].source); t += step; continue
+                    pts += HistoryPoint(t, dist, true, evs[evs.size - 2].source, d2); t += step; continue
                 }
             }
             dist = dist.coerceIn(39f, 148f)
-            pts += HistoryPoint(t, dist + (rnd.nextFloat() - 0.5f) * 0.4f, pumpSrc != null, pumpSrc ?: PumpSource.NONE)
+            pts += HistoryPoint(t, dist + (rnd.nextFloat() - 0.5f) * 0.4f, pumpSrc != null, pumpSrc ?: PumpSource.NONE, d2 + (rnd.nextFloat() - 0.5f) * 0.3f, off && pumpSrc == null)
             t += step
         }
-        return LevelHistory(step.toInt(), 150f, 40f, pts.filter { it.t >= sinceS }, evs.filter { it.t >= sinceS })
+        return LevelHistory(step.toInt(), 150f, 40f, pts.filter { it.t >= sinceS }, evs.filter { it.t >= sinceS }, config.tank2)
     }
 }

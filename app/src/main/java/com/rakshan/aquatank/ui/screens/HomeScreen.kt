@@ -3,7 +3,25 @@ package com.rakshan.aquatank.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.Button
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,20 +38,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.SensorsOff
 import androidx.compose.material.icons.rounded.SignalCellularAlt
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Straighten
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.Wifi
@@ -59,7 +71,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.rakshan.aquatank.MainViewModel
 import com.rakshan.aquatank.UiState
 import com.rakshan.aquatank.data.Route
@@ -68,71 +79,316 @@ import com.rakshan.aquatank.data.ThemeMode
 import com.rakshan.aquatank.data.formatDuration
 import com.rakshan.aquatank.data.formatMinute
 import com.rakshan.aquatank.data.minutesUntil
+import com.rakshan.aquatank.data.LevelHistory
+import com.rakshan.aquatank.data.Tank2Config
+import com.rakshan.aquatank.ui.components.InflowColor
 import com.rakshan.aquatank.ui.components.InfoLine
+import com.rakshan.aquatank.ui.components.OutflowColor
+import com.rakshan.aquatank.ui.components.PulseDot
+import com.rakshan.aquatank.ui.components.flowBuckets
+import com.rakshan.aquatank.ui.components.litresText
 import com.rakshan.aquatank.ui.components.PumpButton
 import com.rakshan.aquatank.ui.components.StatusChip
 import com.rakshan.aquatank.ui.components.WaterTank
 import com.rakshan.aquatank.ui.components.rememberNow
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
-fun HomeScreen(state: UiState, vm: MainViewModel, isDark: Boolean) {
-    val s = state.settings
+fun HomeScreen(
+    state: UiState,
+    vm: MainViewModel,
+    isDark: Boolean,
+    onOpenGraph: (Int) -> Unit,
+    onSetupTank2: () -> Unit,
+) {
     val now = rememberNow()
+    var details by rememberSaveable { mutableStateOf(false) }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("AquaTank", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    when {
-                        s.demoMode -> "Demo mode · simulated tank"
-                        s.deviceIp.isBlank() -> "Controller not set up yet"
-                        else -> "Home controller · ${s.deviceIp}"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Header(state, now, isDark, details, onToggleDetails = { details = !details }) {
+                vm.updateSettings { it.copy(theme = if (isDark) ThemeMode.LIGHT else ThemeMode.DARK) }
+            }
+            AnimatedVisibility(details) { StatusRow(state, now) }
+
+            state.status?.alarm?.let { alarm -> AlarmBanner(alarm) { vm.clearAlarm() } }
+            AnimatedVisibility(!state.deviceOnline && state.offlineReason != null) {
+                Banner(
+                    icon = Icons.Rounded.CloudOff,
+                    color = MaterialTheme.colorScheme.error,
+                    title = state.offlineReason ?: "",
+                    text = (state.offlineHint
+                        ?: "The app talks to the controller over your home Wi-Fi, or through Tailscale when you're away.") +
+                        if (state.levelHistory != null) " The graphs still work." else ""
                 )
             }
-            FilledTonalIconButton(onClick = {
-                vm.updateSettings { it.copy(theme = if (isDark) ThemeMode.LIGHT else ThemeMode.DARK) }
-            }) {
-                Icon(if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, contentDescription = "Toggle theme")
+            SensorWarning(state)
+
+            Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Tank1Panel(state, Modifier.weight(1f).fillMaxHeight()) { onOpenGraph(0) }
+                Tank2Panel(state, Modifier.weight(1f).fillMaxHeight(), { onOpenGraph(1) }, onSetupTank2)
             }
+            TodayCard(state)
+            UpNextCard(state)
         }
-
-        StatusRow(state, now)
-
-        state.status?.alarm?.let { alarm ->
-            AlarmBanner(alarm) { vm.clearAlarm() }
-        }
-
-        AnimatedVisibility(!state.deviceOnline && state.offlineReason != null) {
-            Banner(
-                icon = Icons.Rounded.CloudOff,
-                color = MaterialTheme.colorScheme.error,
-                title = state.offlineReason ?: "",
-                text = state.offlineHint
-                    ?: "The app talks to the controller over your home Wi-Fi, or through Tailscale when you're away."
-            )
-        }
-
-        SensorWarning(state)
-        TankCard(state)
-        ControlCard(state, vm)
-        UpNextCard(state)
+        PumpDock(state, vm)
     }
 }
 
 @Composable
-private fun Banner(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, title: String, text: String) {
+private fun Header(state: UiState, now: Long, isDark: Boolean, open: Boolean, onToggleDetails: () -> Unit, onTheme: () -> Unit) {
+    val ageMs = if (state.lastSeenMs > 0) (now - state.lastSeenMs).coerceAtLeast(0) else 0
+    val late = state.deviceOnline && ageMs > state.staleAfterMs
+    val (text, color) = when {
+        state.settings.demoMode -> "Demo mode, simulated tanks" to MaterialTheme.colorScheme.onSurfaceVariant
+        state.settings.deviceIp.isBlank() -> "Controller not set up yet" to MaterialTheme.colorScheme.onSurfaceVariant
+        !state.deviceOnline -> "Controller offline" to MaterialTheme.colorScheme.error
+        late -> "No reply for ${ageMs / 1000} s" to Color(0xFFF59E0B)
+        else -> "Live · ${state.via ?: "connected"}" to MaterialTheme.colorScheme.tertiary
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("AquaTank", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Row(
+                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggleDetails).padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (state.deviceOnline && !late) PulseDot(color) else Box(Modifier.size(9.dp).clip(CircleShape).background(color))
+                Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
+                Icon(
+                    if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (open) "Hide connection details" else "Show connection details",
+                    modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        FilledTonalIconButton(onClick = onTheme) {
+            Icon(if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, contentDescription = "Toggle theme")
+        }
+    }
+}
+
+/** The frame both tanks share: name and badge, the tank itself, level, litres and what it is doing. */
+@Composable
+private fun TankPanel(
+    name: String,
+    badge: Pair<String, Color>,
+    pct: Float?,
+    levelColor: Color,
+    litres: String,
+    trend: String,
+    trendIcon: ImageVector,
+    trendColor: Color,
+    detail: String,
+    onOpenGraph: () -> Unit,
+    modifier: Modifier,
+    tank: @Composable () -> Unit,
+) {
+    Card(shape = RoundedCornerShape(24.dp), modifier = modifier) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                )
+                Surface(shape = RoundedCornerShape(50), color = badge.second.copy(alpha = 0.14f)) {
+                    Text(
+                        badge.first, color = badge.second, style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(176.dp)) { tank() }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenGraph).padding(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                val shown by animateIntAsState((pct ?: 0f).roundToInt(), tween(600), label = "pct")
+                Text(
+                    if (pct != null) "$shown%" else "–",
+                    style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = levelColor
+                )
+                Text(litres, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(trendIcon, null, Modifier.size(16.dp), tint = trendColor)
+                    Spacer(Modifier.width(4.dp))
+                    Text(trend, style = MaterialTheme.typography.labelLarge, color = trendColor)
+                }
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tank1Panel(state: UiState, modifier: Modifier, onOpenGraph: () -> Unit) {
+    val s = state.settings
+    val st = state.status
+    val c = MaterialTheme.colorScheme
+    val color = when {
+        !state.hasData -> c.onSurfaceVariant
+        state.isLow -> c.error
+        state.isFull -> c.tertiary
+        else -> c.primary
+    }
+    val badge = when {
+        !state.hasData -> "No data" to c.onSurfaceVariant
+        st?.sensorState == SensorState.CLOSE -> "Overfull" to c.error
+        state.isFull -> "Full" to c.tertiary
+        state.isLow -> "Low" to c.error
+        else -> "Normal" to c.primary
+    }
+    val rate = rateText(state)
+    val (icon, tint) = when {
+        state.pumpOn || rate.startsWith("+") -> Icons.Rounded.ArrowUpward to c.primary
+        rate.startsWith("-") -> Icons.Rounded.ArrowDownward to Color(0xFFF59E0B)
+        else -> Icons.Rounded.Remove to c.onSurfaceVariant
+    }
+    TankPanel(
+        name = s.tank1Name,
+        badge = badge,
+        pct = st?.levelPct,
+        levelColor = color,
+        litres = if (state.hasData) "${litresText(state.level / 100f * s.tankLiters)} of ${litresText(s.tankLiters.toFloat())}" else "No reading",
+        trend = rate,
+        trendIcon = icon,
+        trendColor = tint,
+        detail = listOfNotNull(
+            st?.distCm?.let { String.format(Locale.US, "%.1f cm to water", it) },
+            etaText(state).takeIf { it != "—" },
+        ).joinToString("\n").ifEmpty { "Waiting for the sensor" },
+        onOpenGraph = onOpenGraph,
+        modifier = modifier,
+    ) {
+        WaterTank(state.level, state.pumpOn, state.startPct, Modifier.fillMaxSize(), showScale = false)
+    }
+}
+
+@Composable
+private fun Tank2Panel(state: UiState, modifier: Modifier, onOpenGraph: () -> Unit, onSetup: () -> Unit) {
+    val name = state.settings.tank2Name
+    val t = state.tank2
+    val c = MaterialTheme.colorScheme
+    val cfg = state.tank2Config
+
+    if (cfg == null) {
+        Card(shape = RoundedCornerShape(24.dp), modifier = modifier) {
+            Column(
+                Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Rounded.WaterDrop, null, Modifier.size(36.dp), tint = c.onSurfaceVariant)
+                Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when {
+                        state.status == null -> "Connect to the controller to see the second tank."
+                        t == null || !t.present -> "Update both ESP32s to firmware 2.0 to use a second tank."
+                        t.distCm != null -> "The sensor works: ${"%.1f".format(Locale.US, t.distCm)} cm to the water. Enter the tank's size to see its level."
+                        else -> "Enter the tank's size to see its level."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, textAlign = TextAlign.Center
+                )
+                if (t != null) Button(onClick = onSetup) { Text("Set up") }
+            }
+        }
+        return
+    }
+
+    val pct = t?.levelPct
+    val rate = t?.rateLph
+    val filling = rate != null && rate > 0f
+    val low = t?.low == true
+    val badge = when {
+        t == null || !t.online -> "No data" to c.onSurfaceVariant
+        pct == null -> t.sensorState.label to Color(0xFFF59E0B)
+        t.sensorState == SensorState.CLOSE || pct >= 98f -> "Full" to c.tertiary
+        low -> "Low" to c.error
+        else -> "Normal" to c.primary
+    }
+    TankPanel(
+        name = name,
+        badge = badge,
+        pct = pct,
+        levelColor = when { pct == null -> c.onSurfaceVariant; low -> c.error; pct >= 98f -> c.tertiary; else -> c.primary },
+        litres = if (pct != null) "${litresText(pct / 100f * cfg.capacityL)} of ${litresText(cfg.capacityL)}" else "No reading",
+        trend = when {
+            pct == null -> "–"
+            rate == null -> "Measuring flow"
+            rate == 0f -> "Steady"
+            rate > 0f -> "+${litresText(rate)}/h"
+            else -> "−${litresText(-rate)}/h"
+        },
+        trendIcon = when { filling -> Icons.Rounded.ArrowUpward; rate != null && rate < 0f -> Icons.Rounded.ArrowDownward; else -> Icons.Rounded.Remove },
+        trendColor = when { filling -> InflowColor; rate != null && rate < 0f -> OutflowColor; else -> c.onSurfaceVariant },
+        detail = listOfNotNull(
+            t?.distCm?.let { String.format(Locale.US, "%.1f cm to water", it) },
+            tank2Eta(cfg, pct, rate),
+        ).joinToString("\n").ifEmpty { if (t?.sensorState == SensorState.NO_ECHO) "Check the sensor wiring" else "Level only, no pump" },
+        onOpenGraph = onOpenGraph,
+        modifier = modifier,
+    ) {
+        WaterTank(pct ?: 0f, filling, cfg.lowPct, Modifier.fillMaxSize(), showScale = false)
+    }
+}
+
+/** "Low in ~6 h" / "Full in ~40 min" at the present rate; null when it isn't moving or is too far off to say. */
+private fun tank2Eta(cfg: Tank2Config, pct: Float?, rateLph: Float?): String? {
+    if (pct == null || rateLph == null || rateLph == 0f || cfg.capacityL <= 0f) return null
+    val target = if (rateLph > 0f) 100f else cfg.lowPct.toFloat()
+    val hours = (target - pct) / 100f * cfg.capacityL / rateLph
+    if (hours <= 0f || hours > 72f) return null
+    return (if (rateLph > 0f) "Full in ~" else "Low in ~") + formatDuration((hours * 60).roundToInt().coerceAtLeast(1))
+}
+
+/** Litres in and out of each tank since midnight, from the recorded history. */
+@Composable
+private fun TodayCard(state: UiState) {
+    val h = state.levelHistory ?: return
+    val cfg2 = state.tank2Config
+    val litres1 = state.settings.tankLiters
+    val today = remember(h, cfg2, litres1) {
+        val nowS = System.currentTimeMillis() / 1000
+        val start = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+        fun sum(x: LevelHistory, perCm: Float): Pair<Float, Float> {
+            val b = flowBuckets(x, perCm, start, nowS, 24 * 3600L)
+            return b.sumOf { it.inL.toDouble() }.toFloat() to b.sumOf { it.outL.toDouble() }.toFloat()
+        }
+        val depth1 = (h.emptyCm - h.fullCm).coerceAtLeast(1f)
+        sum(h, litres1 / depth1) to cfg2?.let { sum(h.asTank2(it), it.litresPerCm) }
+    }
+    Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Water today", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            TodayRow(state.settings.tank1Name, today.first)
+            today.second?.let { TodayRow(state.settings.tank2Name, it) }
+        }
+    }
+}
+
+@Composable
+private fun TodayRow(name: String, inOut: Pair<Float, Float>) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Icon(Icons.Rounded.ArrowUpward, "In", Modifier.size(15.dp), tint = InflowColor)
+        Text(litresText(inOut.first), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 2.dp, end = 14.dp))
+        Icon(Icons.Rounded.ArrowDownward, "Out", Modifier.size(15.dp), tint = OutflowColor)
+        Text(litresText(inOut.second), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 2.dp))
+    }
+}
+
+@Composable
+private fun Banner(icon: ImageVector, color: Color, title: String, text: String) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = color.copy(alpha = 0.12f),
@@ -177,8 +433,8 @@ private fun SensorWarning(state: UiState) {
     val warn = Color(0xFFF59E0B)
     when {
         !st.sensorOnline -> Banner(
-            Icons.Rounded.SensorsOff, MaterialTheme.colorScheme.error, "Tank sensor offline",
-            "No readings from the 3rd-floor sensor. Auto mode can't start the pump, and a running pump is stopped for safety."
+            Icons.Rounded.SensorsOff, MaterialTheme.colorScheme.error, "Roof sensor offline",
+            "No readings from the roof board. Auto mode can't start the pump, and a running pump is stopped for safety."
         )
         st.sensorState == SensorState.CLOSE -> Banner(
             Icons.Rounded.Warning, MaterialTheme.colorScheme.error, "Water above the full mark",
@@ -249,88 +505,6 @@ private fun StatusRow(state: UiState, now: Long) {
     }
 }
 
-@Composable
-private fun TankCard(state: UiState) {
-    val s = state.settings
-    val st = state.status
-    val levelColor = when {
-        !state.hasData -> MaterialTheme.colorScheme.onSurfaceVariant
-        state.isLow -> MaterialTheme.colorScheme.error
-        state.isFull -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.primary
-    }
-    Card(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.padding(16.dp).height(330.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            WaterTank(
-                levelPct = state.level,
-                pumpOn = state.pumpOn,
-                lowPct = state.startPct,
-                modifier = Modifier.weight(1.15f).fillMaxHeight()
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val pct by animateIntAsState(state.level.roundToInt(), tween(600), label = "pct")
-                Text(
-                    if (state.hasData) "$pct%" else "--",
-                    style = MaterialTheme.typography.displayMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = levelColor
-                )
-                val liters = (state.level / 100f * s.tankLiters).roundToInt()
-                Text(
-                    if (state.hasData) "$liters / ${s.tankLiters} L" else "No reading",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LevelBadge(state)
-                val dist = st?.distCm
-                InfoLine(
-                    Icons.Rounded.Straighten,
-                    when {
-                        dist != null -> String.format(Locale.US, "%.1f cm to water", dist)
-                        st?.sensorState == SensorState.CLOSE -> "Under 25 cm to water"
-                        else -> "Distance —"
-                    }
-                )
-                InfoLine(Icons.Rounded.Speed, rateText(state))
-                InfoLine(Icons.Rounded.Timer, etaText(state))
-                InfoLine(
-                    Icons.Rounded.WaterDrop,
-                    if (state.pumpOn) "Pump running" else "Pump idle",
-                    tint = if (state.pumpOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.TouchApp, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Tap or tilt to splash", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LevelBadge(state: UiState) {
-    val (label, color) = when {
-        !state.hasData -> "No data" to MaterialTheme.colorScheme.onSurfaceVariant
-        state.status?.sensorState == SensorState.CLOSE -> "Overfull" to MaterialTheme.colorScheme.error
-        state.isFull -> "Full" to MaterialTheme.colorScheme.tertiary
-        state.isLow -> "Low" to MaterialTheme.colorScheme.error
-        else -> "Normal" to MaterialTheme.colorScheme.primary
-    }
-    Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.14f)) {
-        Text(
-            label,
-            color = color,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-        )
-    }
-}
-
 private fun rateText(state: UiState): String {
     val rise = state.status?.riseCmPerMin
     if (state.pumpOn && rise != null) {
@@ -364,105 +538,56 @@ private fun etaText(state: UiState): String {
     return "—"
 }
 
+/** Always at the bottom of Home, under the thumb: what the pump is doing, the power button, Auto / Manual. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ControlCard(state: UiState, vm: MainViewModel) {
+private fun PumpDock(state: UiState, vm: MainViewModel) {
     val st = state.status
-    Card(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(
-            Modifier.fillMaxWidth().padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                "Pump control",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.fillMaxWidth()
-            )
-            val pressing = state.busy || st?.busy == true
-            PumpButton(on = state.pumpOn, enabled = state.deviceOnline, busy = pressing) { vm.onPumpButton() }
-            Text(
-                if (state.pumpOn) "PUMP ON" else "PUMP OFF",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp,
-                color = if (state.pumpOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (st != null && st.pumpOn) {
-                Text(
-                    "Running ${formatDuration((st.runningS / 60).toInt())} · ${st.reason}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
-            if (pressing) {
-                Text("Pressing the switch…", style = MaterialTheme.typography.labelLarge, color = Color(0xFFF59E0B))
-            }
-            // Counted down on the phone between polls so they tick once a second.
-            val tickNow = rememberNow(250L)
-            if (st != null && st.forced) {
-                val left = state.forcedTick?.left(tickNow) ?: st.forcedLeftS
-                Pill(Icons.Rounded.HourglassTop, "Forced run · stops in ${secondsText(left)}", MaterialTheme.colorScheme.error)
-            }
-            if (st != null && st.scheduleLeftS > 0) {
-                val left = state.scheduleTick?.left(tickNow) ?: st.scheduleLeftS
-                Pill(Icons.Rounded.Schedule, "Scheduled run · stops in ${secondsText(left)}", MaterialTheme.colorScheme.primary)
-            }
+    val c = MaterialTheme.colorScheme
+    val amber = Color(0xFFF59E0B)
+    val pressing = state.busy || st?.busy == true
+    val tickNow = rememberNow(250L)          // counted down on the phone between polls, so it ticks every second
 
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = state.autoMode,
-                    onClick = { vm.setAutoMode(true) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                ) { Text("Auto") }
-                SegmentedButton(
-                    selected = !state.autoMode,
-                    onClick = { vm.setAutoMode(false) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                ) { Text("Manual") }
-            }
-
-            Text(
-                if (st == null) "Waiting for the controller…"
-                else if (state.autoMode) {
-                    "Auto: starts when the water is ${st.startCm.roundToInt()} cm below the sensor, " +
-                        "stops at ${st.stopCm.roundToInt()} cm." +
-                        if (state.config?.quietEnabled == true) " Never starts during quiet hours." else ""
-                } else {
-                    "Manual: the pump only runs when you start it. It still stops by itself at ${st.stopCm.roundToInt()} cm."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-
-            if (st != null && st.pending.isNotBlank()) {
-                val tick = state.pendingTick
-                val prefix = state.pendingPrefix
-                val text = if (tick != null && prefix != null) "$prefix${tick.left(tickNow).coerceAtLeast(1)} s" else st.pending
-                Pill(Icons.Rounded.HourglassTop, text, Color(0xFFF59E0B))
-            }
-            if (st?.quietNow == true) {
-                val c = state.config
-                Pill(
-                    Icons.Rounded.Bedtime,
-                    if (c != null) "Quiet hours until ${formatMinute(c.quietEnd)}" else "Quiet hours",
-                    MaterialTheme.colorScheme.secondary
-                )
-            }
+    val (line, lineColor) = when {
+        !state.deviceOnline || st == null -> "Waiting for the controller" to c.onSurfaceVariant
+        pressing -> "Pressing the switch…" to amber
+        st.forced -> "Forced run, stops in ${secondsText(state.forcedTick?.left(tickNow) ?: st.forcedLeftS)}" to c.error
+        st.scheduleLeftS > 0 -> "Schedule, stops in ${secondsText(state.scheduleTick?.left(tickNow) ?: st.scheduleLeftS)}" to c.primary
+        st.pending.isNotBlank() -> {
+            val tick = state.pendingTick
+            val prefix = state.pendingPrefix
+            (if (tick != null && prefix != null) "$prefix${tick.left(tickNow).coerceAtLeast(1)} s" else st.pending) to amber
         }
+        st.pumpOn -> "${formatDuration((st.runningS / 60).toInt()).replace("now", "Just started")} · ${st.reason}" to c.onSurfaceVariant
+        st.quietNow && state.autoMode -> (state.config?.let { "Quiet hours until ${formatMinute(it.quietEnd)}" } ?: "Quiet hours") to c.secondary
+        state.autoMode -> "Starts at ${st.startCm.roundToInt()} cm, stops at ${st.stopCm.roundToInt()} cm" to c.onSurfaceVariant
+        else -> "Runs only when you start it, stops at ${st.stopCm.roundToInt()} cm" to c.onSurfaceVariant
     }
-}
 
-@Composable
-private fun Pill(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, color: Color) {
-    Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.14f)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(16.dp), tint = color)
-            Spacer(Modifier.width(6.dp))
-            Text(text, style = MaterialTheme.typography.labelLarge, color = color)
+    Surface(color = c.surfaceContainerHigh, shadowElevation = 10.dp, shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    if (state.pumpOn) "Pump is ON" else "Pump is OFF",
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                    color = if (state.pumpOn) c.primary else c.onSurface
+                )
+                Text(line, style = MaterialTheme.typography.bodySmall, color = lineColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(end = 6.dp)) {
+                    SegmentedButton(
+                        selected = state.autoMode, onClick = { vm.setAutoMode(true) }, enabled = state.deviceOnline,
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                    ) { Text("Auto") }
+                    SegmentedButton(
+                        selected = !state.autoMode, onClick = { vm.setAutoMode(false) }, enabled = state.deviceOnline,
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                    ) { Text("Manual") }
+                }
+            }
+            PumpButton(on = state.pumpOn, enabled = state.deviceOnline, busy = pressing, diameter = 82.dp) { vm.onPumpButton() }
         }
     }
 }
@@ -475,9 +600,9 @@ private fun UpNextCard(state: UiState) {
     val schedules = state.config?.schedules.orEmpty()
     val nextSchedule = schedules.filter { it.enabled }.minByOrNull { minutesUntil(it.minuteOfDay) }
     val nextReminder = s.reminders.filter { it.enabled }.minByOrNull { minutesUntil(it.minuteOfDay) }
-    Card(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Up next", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Up next", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             if (nextSchedule == null && nextReminder == null) {
                 Text(
                     "No schedules or reminders yet. Add them from the Timers tab.",

@@ -30,7 +30,39 @@ data class AppSettings(
     val tankLiters: Int = 17495,
     val alertsEnabled: Boolean = true,
     val reminders: List<Reminder> = emptyList(),
+    val tank1Name: String = "Tank 1",
+    val tank2Name: String = "Tank 2",
+    val tank2LowAlerts: Boolean = true,
+    val tank2FullAlerts: Boolean = false,
+    /** Check the tanks every 15 minutes even when the app is closed. */
+    val backgroundCheck: Boolean = true,
 )
+
+/**
+ * The second tank's shape, stored on the ground ESP32. It is display only: nothing switches a pump for it.
+ * Same convention as tank 1: distances run from the sensor down to the water.
+ */
+data class Tank2Config(
+    val enabled: Boolean = false,
+    val emptyCm: Float = 150f,
+    val fullCm: Float = 30f,
+    val diaCm: Float = 150f,
+    val lowPct: Int = 25,
+) {
+    /** Depth of the water when the tank is full. */
+    val depthCm: Float get() = emptyCm - fullCm
+    val litresPerCm: Float get() = (Math.PI * diaCm * diaCm / 4 / 1000).toFloat()
+    val capacityL: Float get() = litresPerCm * depthCm
+
+    fun validate(): String? = when {
+        fullCm < 20f -> "Full distance can't be under 20 cm (the sensor can't see that close)"
+        emptyCm < fullCm + 5f -> "Empty distance must be at least 5 cm more than the full distance"
+        emptyCm > 450f -> "The sensor can't measure past 450 cm"
+        diaCm < 20f || diaCm > 2000f -> "Diameter must be 20–2000 cm"
+        lowPct !in 1..90 -> "Low level must be 1–90%"
+        else -> null
+    }
+}
 
 /**
  * Settings that live on the ground-floor ESP32 (GET/POST /api/settings).
@@ -64,6 +96,8 @@ data class ControllerConfig(
     val handDetect: Boolean? = null,
     /** Firmware 1.4+: the other pipe fills up to about this %; a rise past it is a hand start. */
     val otherPipeMaxPct: Int? = null,
+    /** Firmware 2.0+: the second tank. Null = older controller. */
+    val tank2: Tank2Config? = null,
 ) {
     /** Same rules the firmware checks, so mistakes are caught before sending. Null = OK. */
     fun validate(): String? = when {
@@ -83,6 +117,7 @@ data class ControllerConfig(
         pressHoldMs !in 200..3000 -> "Press hold must be 200–3000 ms"
         schedules.size > 6 -> "At most 6 schedules"
         otherPipeMaxPct != null && otherPipeMaxPct !in 50..99 -> "Other-pipe level must be 50–99%"
+        tank2?.validate() != null -> "Tank 2: " + tank2.validate()
         schedules.any { it.durationMin !in 1..240 } -> "Schedule length must be 1–240 min"
         else -> null
     }
@@ -146,7 +181,33 @@ data class DeviceStatus(
     val stopCm: Float,
     val nearCm: Float,
     val overrideMaxMin: Int,
+    /** Null = the controller's firmware is older than 2.0. */
+    val tank2: Tank2Status? = null,
+    val firmware: String = "",
+    /** Last time (epoch s) the roof board filled a gap in the history; 0 = not since the controller started. */
+    val filledAt: Long = 0,
 )
+
+/** The second tank, as reported by the controller. */
+data class Tank2Status(
+    val config: Tank2Config,
+    val present: Boolean,           // the roof board knows about a second sensor (roof firmware 2.0+)
+    val online: Boolean,
+    val sensorState: SensorState,
+    val distCm: Float?,
+    val levelPct: Float?,
+    val ageS: Long?,
+    val spreadCm: Float,
+    val goodPings: Int,
+    /** cm per hour, + = filling. Null until the controller has watched for 10 minutes. */
+    val rateCmH: Float?,
+    val low: Boolean,
+) {
+    val litres: Float? get() = levelPct?.let { it / 100f * config.capacityL }
+
+    /** Litres per hour, + = filling. Slow drift below the sensor's accuracy counts as 0. */
+    val rateLph: Float? get() = rateCmH?.let { if (kotlin.math.abs(it) < 1.5f) 0f else it * config.litresPerCm }
+}
 
 /** Result of asking the controller to start the pump. */
 sealed class StartResult {
@@ -207,11 +268,48 @@ object JsonCodec {
         .apply {
             c.handDetect?.let { put("handDetect", it) }
             c.otherPipeMaxPct?.let { put("otherPipeMaxPct", it) }
+            c.tank2?.let { put("t2", tank2ToJson(it)) }
         }
         .put("schedules", JSONArray().apply {
             c.schedules.forEach { put(JSONObject().put("m", it.minuteOfDay).put("d", it.durationMin).put("e", it.enabled)) }
         })
         .toString()
+
+    fun tank2ToJson(t: Tank2Config): JSONObject = JSONObject()
+        .put("enabled", t.enabled)
+        .put("emptyCm", t.emptyCm.toDouble())
+        .put("fullCm", t.fullCm.toDouble())
+        .put("diaCm", t.diaCm.toDouble())
+        .put("lowPct", t.lowPct)
+
+    fun tank2ConfigFrom(o: JSONObject): Tank2Config {
+        val d = Tank2Config()
+        return Tank2Config(
+            enabled = o.optBoolean("enabled", false),
+            emptyCm = o.optDouble("emptyCm", d.emptyCm.toDouble()).toFloat(),
+            fullCm = o.optDouble("fullCm", d.fullCm.toDouble()).toFloat(),
+            diaCm = o.optDouble("diaCm", d.diaCm.toDouble()).toFloat(),
+            lowPct = o.optInt("lowPct", d.lowPct),
+        )
+    }
+
+    private fun tank2StatusFrom(o: JSONObject): Tank2Status {
+        val dist = o.optDouble("dist", -1.0).toFloat()
+        val pct = o.optDouble("percent", -1.0).toFloat()
+        return Tank2Status(
+            config = tank2ConfigFrom(o),
+            present = o.optBoolean("present", false),
+            online = o.optBoolean("online", false),
+            sensorState = SensorState.from(o.optString("state", "none")),
+            distCm = dist.takeIf { it > 0f },
+            levelPct = pct.takeIf { it >= 0f },
+            ageS = o.optLong("ageS", -1).takeIf { it >= 0 },
+            spreadCm = o.optDouble("spread", 0.0).toFloat(),
+            goodPings = o.optInt("good", 0),
+            rateCmH = if (o.has("rateCmH")) o.optDouble("rateCmH", 0.0).toFloat() else null,
+            low = o.optBoolean("low", false),
+        )
+    }
 
     fun configFromJson(o: JSONObject): ControllerConfig {
         val d = ControllerConfig()
@@ -251,6 +349,7 @@ object JsonCodec {
             schedules = schedules,
             handDetect = if (o.has("handDetect")) o.optBoolean("handDetect") else null,
             otherPipeMaxPct = if (o.has("otherPipeMaxPct")) o.optInt("otherPipeMaxPct") else null,
+            tank2 = o.optJSONObject("t2")?.let { tank2ConfigFrom(it) },
         )
     }
 
@@ -296,6 +395,9 @@ object JsonCodec {
             stopCm = t.optDouble("stopCm", 40.0).toFloat(),
             nearCm = t.optDouble("nearCm", 10.0).toFloat(),
             overrideMaxMin = t.optInt("overrideMaxMin", 5),
+            tank2 = j.optJSONObject("tank2")?.let { tank2StatusFrom(it) },
+            firmware = j.optString("fw", ""),
+            filledAt = j.optLong("filledAt", 0),
         )
     }
 

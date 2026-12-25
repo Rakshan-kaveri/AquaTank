@@ -87,6 +87,17 @@ class HistoryView(val h: LevelHistory, val fromS: Long, val toS: Long, val nowS:
     val runs: List<PumpRun> = HistoryAnalysis.runs(h, nowS)
     val fills: List<OtherFill> = HistoryAnalysis.otherFills(h, runs, nowS)
     val points = h.points.filter { it.t in (fromS - h.stepS)..toS }
+    /** Stretches where the ground controller was switched off. */
+    val offSpans: List<Pair<Long, Long>> = buildList {
+        var a = 0L; var b = 0L
+        points.forEach { p ->
+            if (p.wasOff) {
+                if (b != 0L && p.t - b <= h.stepS) b = p.t + h.stepS
+                else { if (b != 0L) add(a to b); a = p.t; b = p.t + h.stepS }
+            }
+        }
+        if (b != 0L) add(a to b)
+    }
     fun runsInRange() = runs.filter { (it.endT ?: nowS) >= fromS && it.startT <= toS }
     fun fillsInRange() = fills.filter { it.endT >= fromS && it.startT <= toS }
 }
@@ -102,6 +113,7 @@ fun LevelHistoryChart(
 ) {
     val line = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val offColor = MaterialTheme.colorScheme.onSurface
     val cursor = MaterialTheme.colorScheme.onSurface
     val tm = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -139,6 +151,13 @@ fun LevelHistoryChart(
             val c = sourceColor(r.startedBy)
             drawRect(c.copy(alpha = 0.16f), Offset(x0, padT), Size(x1 - x0, ch))
             drawRect(c, Offset(x0, padT), Size(x1 - x0, 4.dp.toPx()))
+        }
+
+        // the controller was off: a quiet grey band, the line comes from the roof board's memory
+        view.offSpans.forEach { (a, b) ->
+            val x0 = xOf(a).coerceIn(padL, size.width)
+            val x1 = xOf(b).coerceIn(padL, size.width)
+            if (x1 > x0) drawRect(offColor.copy(alpha = 0.10f), Offset(x0, padT), Size(x1 - x0, ch))
         }
 
         // grid + % labels
@@ -228,21 +247,24 @@ fun nearestPoint(view: HistoryView, t: Long) =
 
 /** What the finger is on: time, level and what was going on. */
 @Composable
-fun HistoryReadout(view: HistoryView, selectedT: Long?) {
+fun HistoryReadout(view: HistoryView, selectedT: Long?, hasPump: Boolean = true) {
     val t = selectedT ?: (view.points.lastOrNull { it.distCm != null }?.t ?: return)
     val p = nearestPoint(view, t)
     val run = HistoryAnalysis.pumpRunningAt(view.runs, t, view.nowS)
     val fill = view.fills.firstOrNull { t in it.startT..it.endT }
     val (what, color) = when {
         run != null -> "Pump ON · started by ${run.startedBy.label}" to sourceColor(run.startedBy)
-        fill != null -> "Other pipe filling" to OtherPipeColor
+        !hasPump -> (if (fill != null) "Filling" else "") to (if (fill != null) OtherPipeColor else MaterialTheme.colorScheme.primary)
+        fill != null && !fill.whileOff -> "Other pipe filling" to OtherPipeColor
+        fill != null -> "Filling while the controller was off" to OtherPipeColor
+        p?.wasOff == true -> "Controller was off" to MaterialTheme.colorScheme.onSurfaceVariant
         else -> "Pump OFF" to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(10.dp).clip(CircleShape).background(color))
         Text(
             (if (selectedT == null) "Latest · " else "") + epochText(p?.t ?: t) +
-                (p?.distCm?.let { " · ${view.h.pctOf(it).roundToInt()}%" } ?: " · no reading") + " · " + what,
+                (p?.distCm?.let { " · ${view.h.pctOf(it).roundToInt()}%" } ?: " · no reading") + (if (what.isEmpty()) "" else " · $what"),
             style = MaterialTheme.typography.bodySmall,
         )
     }
@@ -250,10 +272,11 @@ fun HistoryReadout(view: HistoryView, selectedT: Long?) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun HistoryLegend(sources: Set<PumpSource>, showOther: Boolean) {
+fun HistoryLegend(sources: Set<PumpSource>, showOther: Boolean, showOff: Boolean = false, fillLabel: String = "Other pipe") {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         sources.forEach { s -> LegendDot(sourceColor(s), "Pump · ${s.label}") }
-        if (showOther) LegendDot(OtherPipeColor, "Other pipe")
+        if (showOther) LegendDot(OtherPipeColor, fillLabel)
+        if (showOff) LegendDot(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), "Controller off")
     }
 }
 
@@ -301,7 +324,7 @@ private fun MiniStat(label: String, value: String, sub: String) {
 
 /** Newest-first list of pump runs and other-pipe fills in the window. */
 @Composable
-fun HistoryActivityList(view: HistoryView, max: Int = 12) {
+fun HistoryActivityList(view: HistoryView, max: Int = 12, hasPump: Boolean = true) {
     data class Row_(val t: Long, val color: Color, val title: String, val detail: String)
     val rows = buildList {
         view.runsInRange().forEach { r ->
@@ -316,11 +339,11 @@ fun HistoryActivityList(view: HistoryView, max: Int = 12) {
             )
         }
         view.fillsInRange().forEach { f ->
-            add(Row_(f.startT, OtherPipeColor, "Other pipe · ${f.fromPct.roundToInt()}% → ${f.toPct.roundToInt()}%", epochText(f.startT) + " · " + durationText(f.endT - f.startT)))
+            add(Row_(f.startT, OtherPipeColor, (if (!hasPump) "Filled" else if (f.whileOff) "Filled while the controller was off" else "Other pipe") + " · ${f.fromPct.roundToInt()}% → ${f.toPct.roundToInt()}%", epochText(f.startT) + " · " + durationText(f.endT - f.startT)))
         }
     }.sortedByDescending { it.t }.take(max)
     if (rows.isEmpty()) {
-        Text("No pump runs or other-pipe fills in this period.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (hasPump) "No pump runs or other-pipe fills in this period." else "It wasn't filled in this period.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

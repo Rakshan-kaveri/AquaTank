@@ -85,6 +85,8 @@ fun WaterTank(
     pumpOn: Boolean,
     lowPct: Int,
     modifier: Modifier = Modifier,
+    /** Percent marks beside the tank. Off for the narrow side-by-side tanks. */
+    showScale: Boolean = true,
 ) {
     val target = (levelPct / 100f).coerceIn(0f, 1f)
     val level by animateFloatAsState(target, spring(dampingRatio = 0.6f, stiffness = 30f), label = "level")
@@ -177,10 +179,10 @@ fun WaterTank(
         val h = size.height
 
         // Squat rooftop tank: body about as tall as it is wide, with a dome, lid and base slab.
-        val left = w * 0.08f
         val pipeSpace = 18.dp.toPx()
         val baseH = 10.dp.toPx()
-        val bodyW = minOf(w * 0.68f, (h - pipeSpace - baseH) / 1.18f)
+        val bodyW = minOf(w * (if (showScale) 0.68f else 0.8f), (h - pipeSpace - baseH) / 1.18f)
+        val left = if (showScale) w * 0.08f else (w - bodyW) / 2f
         val bodyH = bodyW
         val domeH = bodyW * 0.18f
         val right = left + bodyW
@@ -374,7 +376,7 @@ fun WaterTank(
         drawCircle(pipeColor, radius = pipeW * 0.75f, center = Offset(pipeX, elbowY))
 
         // Scale on the right.
-        listOf(0, 25, 50, 75, 100).forEach { p ->
+        if (showScale) listOf(0, 25, 50, 75, 100).forEach { p ->
             val y = bottom - p / 100f * innerH
             drawLine(glass.copy(alpha = 0.3f), Offset(right + 4.dp.toPx(), y), Offset(right + 11.dp.toPx(), y), 1.5f.dp.toPx())
             val layout = textMeasurer.measure("$p%", labelStyle)

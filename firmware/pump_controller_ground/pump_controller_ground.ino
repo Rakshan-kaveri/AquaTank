@@ -213,8 +213,8 @@ float pctOf(float dist) {
 }
 
 // ======================= TANK 2 (display only) =======================
-Tank2Settings T2;
-void defaultTank2() { T2.ver = 1; T2.enabled = false; T2.lowPct = 25; T2.spare = 0; T2.emptyCm = 150; T2.fullCm = 30; T2.diaCm = 150; }
+Tank2Settings TK2;
+void defaultTank2() { TK2.ver = 1; TK2.enabled = false; TK2.lowPct = 25; TK2.spare = 0; TK2.emptyCm = 150; TK2.fullCm = 30; TK2.diaCm = 150; }
 
 const unsigned long T2_FRESH_MS = 60000UL;
 const int   T2_MINUTES = 16;               // one reading a minute, used for the in/out flow rate
@@ -232,15 +232,15 @@ bool   t2Low = false;
 
 bool t2Online() { return t2Heard && millis() - t2LastMs < T2_FRESH_MS; }
 bool t2Close()  { return t2Online() && t2State == "close"; }
-bool t2Usable() { return t2Online() && t2State == "ok" && t2Dist > 0 && t2Dist <= T2.emptyCm + 25; }
+bool t2Usable() { return t2Online() && t2State == "ok" && t2Dist > 0 && t2Dist <= TK2.emptyCm + 25; }
 
 float t2Pct(float dist) {
-  float p = 100.0f * (T2.emptyCm - dist) / (T2.emptyCm - T2.fullCm);
+  float p = 100.0f * (TK2.emptyCm - dist) / (TK2.emptyCm - TK2.fullCm);
   return constrain(p, 0.0f, 100.0f);
 }
 // -1 = unknown
 float t2Level() { return t2Close() ? 100.0f : (t2Usable() ? t2Pct(t2Dist) : -1.0f); }
-float t2CapacityL() { return 3.14159265f * T2.diaCm * T2.diaCm / 4.0f * (T2.emptyCm - T2.fullCm) / 1000.0f; }
+float t2CapacityL() { return 3.14159265f * TK2.diaCm * TK2.diaCm / 4.0f * (TK2.emptyCm - TK2.fullCm) / 1000.0f; }
 
 float median3(float a, float b, float c) { return max(min(a, b), min(max(a, b), c)); }
 
@@ -261,14 +261,14 @@ void t2Tick() {
     if (t2MinCount == T2_MINUTES) { memmove(t2Min, t2Min + 1, sizeof(float) * (T2_MINUTES - 1)); t2MinCount--; }
     t2Min[t2MinCount++] = (t2OkDist > 0 && now - t2LastOkMs < 45000UL) ? t2OkDist : NAN;
   }
-  float p = T2.enabled ? t2Level() : -1;
-  if (p < 0) { t2LowSinceMs = 0; if (!T2.enabled) t2Low = false; return; }   // no reading: keep the last verdict
-  if (p <= T2.lowPct) {
+  float p = TK2.enabled ? t2Level() : -1;
+  if (p < 0) { t2LowSinceMs = 0; if (!TK2.enabled) t2Low = false; return; }   // no reading: keep the last verdict
+  if (p <= TK2.lowPct) {
     if (t2LowSinceMs == 0) t2LowSinceMs = now ? now : 1;
     if (!t2Low && now - t2LowSinceMs >= 60000UL) { t2Low = true; addLog("Tank 2 is low: %.0f%%", p); }
   } else {
     t2LowSinceMs = 0;
-    if (t2Low && p >= T2.lowPct + T2_REARM_PCT) { t2Low = false; addLog("Tank 2 back up to %.0f%%", p); }
+    if (t2Low && p >= TK2.lowPct + T2_REARM_PCT) { t2Low = false; addLog("Tank 2 back up to %.0f%%", p); }
   }
 }
 
@@ -802,7 +802,7 @@ void loadSettings() {
   defaultSettings2();
   if (prefs.getBytesLength("s2") == sizeof(S2)) prefs.getBytes("s2", &S2, sizeof(S2));
   defaultTank2();
-  if (prefs.getBytesLength("t2") == sizeof(T2)) prefs.getBytes("t2", &T2, sizeof(T2));
+  if (prefs.getBytesLength("t2") == sizeof(TK2)) prefs.getBytes("t2", &TK2, sizeof(TK2));
 }
 
 void saveSettings2() { prefs.putBytes("s2", &S2, sizeof(S2)); }
@@ -817,8 +817,8 @@ void settingsToJson(JsonObject o) {
   o["pressHoldMs"] = S.pressHoldMs;  o["buzzerEnabled"] = S.buzzerEnabled;
   o["handDetect"] = S2.handDetect;  o["otherPipeMaxPct"] = S2.otherPipeMaxPct;
   JsonObject t2 = o["t2"].to<JsonObject>();
-  t2["enabled"] = T2.enabled;  t2["emptyCm"] = T2.emptyCm;  t2["fullCm"] = T2.fullCm;
-  t2["diaCm"] = T2.diaCm;  t2["lowPct"] = T2.lowPct;
+  t2["enabled"] = TK2.enabled;  t2["emptyCm"] = TK2.emptyCm;  t2["fullCm"] = TK2.fullCm;
+  t2["diaCm"] = TK2.diaCm;  t2["lowPct"] = TK2.lowPct;
   JsonArray a = o["schedules"].to<JsonArray>();
   for (int i = 0; i < S.schedCount; i++) {
     JsonObject e = a.add<JsonObject>();
@@ -872,7 +872,7 @@ String applySettings(JsonObject o) {
     }
   }
 
-  Tank2Settings nt = T2;
+  Tank2Settings nt = TK2;
   if (o["t2"].is<JsonObject>()) {
     JsonObject t = o["t2"].as<JsonObject>();
     if (t["enabled"].is<bool>()) nt.enabled = t["enabled"];
@@ -907,11 +907,11 @@ String applySettings(JsonObject o) {
   saveSettings();
   S2 = n2;
   saveSettings2();
-  if (memcmp(&nt, &T2, sizeof(T2)) != 0) {
-    T2 = nt;
-    prefs.putBytes("t2", &T2, sizeof(T2));
+  if (memcmp(&nt, &TK2, sizeof(TK2)) != 0) {
+    TK2 = nt;
+    prefs.putBytes("t2", &TK2, sizeof(TK2));
     t2LowSinceMs = 0;
-    if (t2Level() > T2.lowPct) t2Low = false;    // judge "low" again with the new numbers
+    if (t2Level() > TK2.lowPct) t2Low = false;    // judge "low" again with the new numbers
   }
   if (restChanged) { enqueue(SV_REST_ON); enqueue(SV_REST_OFF); }
   addLog("Settings saved");
@@ -977,7 +977,7 @@ void handleStatus() {
   l["online"] = sensorFresh();
 
   JsonObject t2 = d["tank2"].to<JsonObject>();
-  t2["enabled"] = T2.enabled;
+  t2["enabled"] = TK2.enabled;
   t2["present"] = t2Heard;                       // false = roof board still has firmware 1.x
   t2["online"] = t2Online();
   t2["state"] = t2Heard ? t2State : String("none");
@@ -991,7 +991,7 @@ void handleStatus() {
   t2["low"] = t2Low;
   float rate = t2RateCmH();
   if (!isnan(rate)) t2["rateCmH"] = rate;        // left out until it is known
-  t2["emptyCm"] = T2.emptyCm;  t2["fullCm"] = T2.fullCm;  t2["diaCm"] = T2.diaCm;  t2["lowPct"] = T2.lowPct;
+  t2["emptyCm"] = TK2.emptyCm;  t2["fullCm"] = TK2.fullCm;  t2["diaCm"] = TK2.diaCm;  t2["lowPct"] = TK2.lowPct;
 
   JsonObject a = d["auto"].to<JsonObject>();
   a["enabled"] = S.autoEnabled;
@@ -1237,7 +1237,7 @@ void histTick() {
     float d = recentOkDist(15000UL);
     if (!isnan(d)) { slotSum += d; slotN++; }
     float d2 = t2Close() ? 24.0f : (t2OkDist > 0 && millis() - t2LastOkMs < 15000UL ? t2OkDist : NAN);
-    if (!isnan(d2) && (!T2.enabled || d2 <= T2.emptyCm + 25)) { slotSum2 += d2; slotN2++; }
+    if (!isnan(d2) && (!TK2.enabled || d2 <= TK2.emptyCm + 25)) { slotSum2 += d2; slotN2++; }
   }
   if (slot != slotStart) {
     if (slot > slotStart && slot - slotStart <= 2 * HIST_STEP_S) {   // skip if the clock jumped
@@ -1265,7 +1265,7 @@ void handleBackfill() {
     if (clockValid() && (t + HIST_STEP_S > now + 120 || t + 13UL * 3600UL < now)) continue;   // future or too old
     if (clockValid() && t == slotStart) continue;                                            // still being measured here
     if (mm1 < (S.fullCm - 15) * 10 || mm1 > (S.emptyCm + 25) * 10) mm1 = 0;                  // same limits as live readings
-    if (mm2 < 200 || mm2 > (T2.enabled ? T2.emptyCm + 25 : 450.0f) * 10) mm2 = 0;
+    if (mm2 < 200 || mm2 > (TK2.enabled ? TK2.emptyCm + 25 : 450.0f) * 10) mm2 = 0;
     if (mm1 == 0 && mm2 == 0) continue;
     if (insertPoint(t, mm1, mm2, FLAG_WAS_OFF)) taken++;
   }
@@ -1351,8 +1351,8 @@ void handleHistory() {
   buf.reserve(1400);
   buf = "{\"step\":" + String(HIST_STEP_S) + ",\"now\":" + String((uint32_t)time(nullptr)) +
         ",\"emptyCm\":" + String(S.emptyCm, 1) + ",\"fullCm\":" + String(S.fullCm, 1) +
-        ",\"t2\":{\"emptyCm\":" + String(T2.emptyCm, 1) + ",\"fullCm\":" + String(T2.fullCm, 1) +
-        ",\"diaCm\":" + String(T2.diaCm, 1) + "},\"points\":[";
+        ",\"t2\":{\"enabled\":" + (TK2.enabled ? "true" : "false") + ",\"emptyCm\":" + String(TK2.emptyCm, 1) + ",\"fullCm\":" + String(TK2.fullCm, 1) +
+        ",\"diaCm\":" + String(TK2.diaCm, 1) + "},\"points\":[";
   bool first = true;
   for (int i = 0; i < histCount; i++) {
     const HistPoint &p = hist[(histHead - histCount + i + HIST_MAX) % HIST_MAX];

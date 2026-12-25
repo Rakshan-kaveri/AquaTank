@@ -5,7 +5,7 @@ Two ESP32 boards on the same home Wi-Fi:
 | Board | Where | Firmware | Job |
 |---|---|---|---|
 | ESP32 (30-pin) | Ground floor, at the pump starter | `firmware/pump_controller_ground` | Brain: auto/manual logic, presses the starter buttons with 2 servos, buzzer, app API |
-| ESP32-DEVKIT-UE + antenna | 3rd floor, on the tank | `firmware/tank_sensor_3rd_floor` | Measures sensor → water distance, sends it to the ground board every 2 s |
+| ESP32-DEVKIT-UE + antenna | 3rd floor, on the tank | `firmware/tank_sensor_3rd_floor` | Measures the water in both tanks, sends it to the ground board every 2 s, remembers 12 h |
 
 The sensor board finds the ground board by name (`tankpump`), so no IP typing is needed between them.
 The app finds the ground board with **Settings → Find controller automatically**.
@@ -99,6 +99,25 @@ Sensor ECHO ──[1k]──┬── ESP32 D18
                     [1k]
                     └── GND            (three 1k resistors = 3.3 V at D18)
 ```
+
+### Tank 2 sensor (same board)
+
+![Tank 2 wiring](diagrams/tank2-wiring.png)
+
+```
+Sensor 2 VCC  ── ESP32 VN          Sensor 2 GND ── ESP32 GND
+Sensor 2 TRIG ── ESP32 D19
+Sensor 2 ECHO ──[1k]──┬── ESP32 D21
+                      [1k]
+                      [1k]
+                      └── GND       (its own three 1k resistors, at the ESP32 end)
+```
+
+* Put the sensor's green board in a small waterproof box beside tank 2 and run the **4 wires** (about 5 m) to the ESP32. Don't lengthen the probe's own cable.
+* Cat5/Cat6 works well. Twist TRIG with a GND wire and ECHO with a GND wire, and use the spare pair for 5 V / GND.
+* If its readings jump about, add 100 µF across VCC and GND at the sensor board (stripe to GND).
+
+### Mounting
 
 * Mount the sensor pointing straight down, at least **25 cm above the full water line** (it can't measure closer).
   Your numbers: empty tank = **150 cm**, full = **40 cm**, auto start = **110 cm**.
