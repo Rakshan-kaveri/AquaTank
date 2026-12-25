@@ -94,7 +94,7 @@ Mount the sensor pointing straight down, **at least 25 cm above the full line** 
 
 | JSN-SR04T #2 | ESP32-DEVKIT-UE |
 |---|---|
-| VCC / GND | **VN** / **GND** |
+| VCC / GND | **VN** / **GND** (the VN next to GND at the USB end; the other pin marked VN is a signal pin) |
 | TRIG | **D19** |
 | ECHO | **D21** through its own 1k / 1k + 1k divider |
 

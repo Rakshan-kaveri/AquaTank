@@ -113,6 +113,7 @@ Sensor 2 ECHO ──[1k]──┬── ESP32 D21
                       └── GND       (its own three 1k resistors, at the ESP32 end)
 ```
 
+* The board has **two pins marked VN**. 5 V is the one next to GND at the USB end. The other, between D34 and VP, is a signal pin.
 * Put the sensor's green board in a small waterproof box beside tank 2 and run the **4 wires** (about 5 m) to the ESP32. Don't lengthen the probe's own cable.
 * Cat5/Cat6 works well. Twist TRIG with a GND wire and ECHO with a GND wire, and use the spare pair for 5 V / GND.
 * If its readings jump about, add 100 µF across VCC and GND at the sensor board (stripe to GND).
