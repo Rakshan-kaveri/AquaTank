@@ -361,7 +361,7 @@ private fun Tank2Panel(state: UiState, modifier: Modifier, onOpenGraph: () -> Un
     }
 
     val pct = t?.levelPct
-    val rate = t?.rateLph
+    val rate = t?.rateLph?.takeIf { state.levelsLive }
     val filling = rate != null && rate > 0f
     val low = t?.low == true
     val badge = when {
@@ -379,7 +379,7 @@ private fun Tank2Panel(state: UiState, modifier: Modifier, onOpenGraph: () -> Un
         levelColor = when { pct == null -> c.onSurfaceVariant; low -> c.error; pct >= 98f -> c.tertiary; else -> c.primary },
         litres = if (pct != null) "${litresText(pct / 100f * cfg.capacityL)} of ${litresText(cfg.capacityL)}" else "No reading",
         trend = when {
-            pct == null -> "–"
+            pct == null || !state.levelsLive -> "–"
             rate == null -> "Measuring flow"
             rate == 0f -> "Steady"
             rate > 0f -> "+${litresText(rate)}/h"
@@ -565,6 +565,7 @@ private fun StatusRow(state: UiState, now: Long) {
 }
 
 private fun rateText(state: UiState): String {
+    if (!state.levelsLive) return "–"
     val rise = state.status?.riseCmPerMin
     if (state.pumpOn && rise != null) {
         return if (rise > 0.05f) String.format(Locale.US, "Rising %.1f cm/min", rise) else "Not rising yet"

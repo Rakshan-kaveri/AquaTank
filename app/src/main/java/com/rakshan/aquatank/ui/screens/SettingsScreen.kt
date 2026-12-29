@@ -472,7 +472,8 @@ private fun Tank2Settings(state: UiState, vm: MainViewModel, open: Boolean, onTo
     ExpandCard(
         Icons.Rounded.Water, s.tank2Name,
         when {
-            saved == null -> "Needs firmware 2.0"
+            saved == null && state.config != null -> "Needs firmware 2.0"
+            saved == null -> state.tank2Config?.let { "Level only, ${litresText(it.capacityL)}" } ?: "Not loaded yet"
             !saved.enabled -> "Not set up"
             else -> "Level only, ${litresText(saved.capacityL)}"
         },
