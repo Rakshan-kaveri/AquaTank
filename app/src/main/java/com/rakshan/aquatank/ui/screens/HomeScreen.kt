@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sensors
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.rakshan.aquatank.MainViewModel
 import com.rakshan.aquatank.UiState
+import com.rakshan.aquatank.data.Connector
 import com.rakshan.aquatank.data.Route
 import com.rakshan.aquatank.data.SensorState
 import com.rakshan.aquatank.data.ThemeMode
@@ -81,6 +83,7 @@ import com.rakshan.aquatank.data.formatMinute
 import com.rakshan.aquatank.data.minutesUntil
 import com.rakshan.aquatank.data.LevelHistory
 import com.rakshan.aquatank.data.Tank2Config
+import com.rakshan.aquatank.system.RoofHotspot
 import com.rakshan.aquatank.ui.components.InflowColor
 import com.rakshan.aquatank.ui.components.InfoLine
 import com.rakshan.aquatank.ui.components.OutflowColor
@@ -121,16 +124,28 @@ fun HomeScreen(
             AnimatedVisibility(details) { StatusRow(state, now) }
 
             state.status?.alarm?.let { alarm -> AlarmBanner(alarm) { vm.clearAlarm() } }
-            AnimatedVisibility(!state.deviceOnline && state.offlineReason != null) {
+            AnimatedVisibility(!state.levelsLive && state.offlineReason != null) {
                 Banner(
                     icon = Icons.Rounded.CloudOff,
                     color = MaterialTheme.colorScheme.error,
                     title = state.offlineReason ?: "",
                     text = (state.offlineHint
-                        ?: "The app talks to the controller over your home Wi-Fi, or through Tailscale when you're away.") +
+                        ?: "The app talks to the controller over your home Wi-Fi, or from anywhere through Tailscale or your server.") +
                         if (state.levelHistory != null) " The graphs still work." else ""
                 )
             }
+            AnimatedVisibility(state.roofOnline) {
+                Banner(
+                    icon = Icons.Rounded.Sensors,
+                    color = MaterialTheme.colorScheme.primary,
+                    title = "Ground controller is off",
+                    text = "These levels come live from the roof sensor. The pump can be used again once the ground controller has power." +
+                        if (state.status?.sizesKnown == false) {
+                            " The roof board doesn't know your tank sizes yet, so the percentages may be off. It gets them when both boards are on."
+                        } else ""
+                )
+            }
+            HotspotCard(state, vm)
             SensorWarning(state)
 
             Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -147,12 +162,14 @@ fun HomeScreen(
 @Composable
 private fun Header(state: UiState, now: Long, isDark: Boolean, open: Boolean, onToggleDetails: () -> Unit, onTheme: () -> Unit) {
     val ageMs = if (state.lastSeenMs > 0) (now - state.lastSeenMs).coerceAtLeast(0) else 0
-    val late = state.deviceOnline && ageMs > state.staleAfterMs
+    val late = state.levelsLive && ageMs > state.staleAfterMs
     val (text, color) = when {
         state.settings.demoMode -> "Demo mode, simulated tanks" to MaterialTheme.colorScheme.onSurfaceVariant
-        state.settings.deviceIp.isBlank() -> "Controller not set up yet" to MaterialTheme.colorScheme.onSurfaceVariant
-        !state.deviceOnline -> "Controller offline" to MaterialTheme.colorScheme.error
+        !state.settings.configured -> "Controller not set up yet" to MaterialTheme.colorScheme.onSurfaceVariant
+        !state.levelsLive && state.hasData -> "Offline, reading from ${agoText(ageMs)}" to MaterialTheme.colorScheme.error
+        !state.levelsLive -> "Offline" to MaterialTheme.colorScheme.error
         late -> "No reply for ${ageMs / 1000} s" to Color(0xFFF59E0B)
+        state.roofOnline -> "Levels live · ${state.via ?: "connected"}" to MaterialTheme.colorScheme.tertiary
         else -> "Live · ${state.via ?: "connected"}" to MaterialTheme.colorScheme.tertiary
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -163,7 +180,7 @@ private fun Header(state: UiState, now: Long, isDark: Boolean, open: Boolean, on
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (state.deviceOnline && !late) PulseDot(color) else Box(Modifier.size(9.dp).clip(CircleShape).background(color))
+                if (state.levelsLive && !late) PulseDot(color) else Box(Modifier.size(9.dp).clip(CircleShape).background(color))
                 Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
                 Icon(
                     if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -174,6 +191,43 @@ private fun Header(state: UiState, now: Long, isDark: Boolean, open: Boolean, on
         }
         FilledTonalIconButton(onClick = onTheme) {
             Icon(if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, contentDescription = "Toggle theme")
+        }
+    }
+}
+
+private fun agoText(ms: Long): String =
+    if (ms < 60_000L) "just now" else formatDuration((ms / 60_000L).toInt()) + " ago"
+
+/** Shown when the home Wi-Fi is gone and the phone knows the roof board's own hotspot. */
+@Composable
+private fun HotspotCard(state: UiState, vm: MainViewModel) {
+    val s = state.settings
+    val on = state.hotspot == RoofHotspot.Phase.ON
+    val joining = state.hotspot == RoofHotspot.Phase.JOINING
+    val offer = !state.levelsLive && state.offlineReason != null && s.hotspotSsid.isNotBlank() && !s.demoMode
+    AnimatedVisibility(on || joining || offer) {
+        Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (on) "On the roof hotspot" else "Home Wi-Fi off?", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when {
+                            on -> "Your other apps keep using mobile data."
+                            joining -> "Looking for ${s.hotspotSsid}. Tap Connect when Android asks."
+                            RoofHotspot.canJoin -> "Near the tanks, read the levels straight from the roof board."
+                            else -> "Near the tanks, join ${s.hotspotSsid} in the phone's Wi-Fi settings. Password: ${s.hotspotPass}"
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (on || joining) {
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(onClick = { vm.leaveHotspot() }) { Text(if (on) "Leave" else "Cancel") }
+                } else if (RoofHotspot.canJoin) {
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = { vm.joinHotspot() }) { Text("Connect") }
+                }
+            }
         }
     }
 }
@@ -243,6 +297,7 @@ private fun Tank1Panel(state: UiState, modifier: Modifier, onOpenGraph: () -> Un
     }
     val badge = when {
         !state.hasData -> "No data" to c.onSurfaceVariant
+        !state.levelsLive -> "Old" to c.onSurfaceVariant
         st?.sensorState == SensorState.CLOSE -> "Overfull" to c.error
         state.isFull -> "Full" to c.tertiary
         state.isLow -> "Low" to c.error
@@ -311,6 +366,7 @@ private fun Tank2Panel(state: UiState, modifier: Modifier, onOpenGraph: () -> Un
     val low = t?.low == true
     val badge = when {
         t == null || !t.online -> "No data" to c.onSurfaceVariant
+        !state.levelsLive -> "Old" to c.onSurfaceVariant
         pct == null -> t.sensorState.label to Color(0xFFF59E0B)
         t.sensorState == SensorState.CLOSE || pct >= 98f -> "Full" to c.tertiary
         low -> "Low" to c.error
@@ -429,7 +485,7 @@ private fun AlarmBanner(text: String, onClear: () -> Unit) {
 @Composable
 private fun SensorWarning(state: UiState) {
     val st = state.status ?: return
-    if (!state.deviceOnline) return
+    if (!state.levelsLive) return
     val warn = Color(0xFFF59E0B)
     when {
         !st.sensorOnline -> Banner(
@@ -462,8 +518,9 @@ private fun StatusRow(state: UiState, now: Long) {
         val net = state.net
         when {
             state.settings.demoMode -> StatusChip(Icons.Rounded.Science, "Demo mode", neutral)
-            state.deviceOnline && state.via == "Home Wi-Fi" -> StatusChip(Icons.Rounded.Wifi, "Home Wi-Fi", good)
-            state.deviceOnline && state.via != null -> StatusChip(Icons.Rounded.VpnLock, "Remote · ${state.via}", good)
+            state.levelsLive && (state.via == Connector.HOME_WIFI || state.via == Connector.HOTSPOT) -> StatusChip(Icons.Rounded.Wifi, state.via ?: "", good)
+            state.levelsLive && state.via == Connector.INTERNET -> StatusChip(Icons.Rounded.Public, "Internet, your server", good)
+            state.levelsLive && state.via != null -> StatusChip(Icons.Rounded.VpnLock, "Remote · ${state.via}", good)
             !net.connected -> StatusChip(Icons.Rounded.CloudOff, "No internet", bad)
             state.route == Route.HOME_WIFI -> StatusChip(Icons.Rounded.Wifi, "Wi-Fi", neutral)
             net.vpn -> StatusChip(Icons.Rounded.VpnLock, net.vpnName, neutral)
@@ -476,11 +533,13 @@ private fun StatusRow(state: UiState, now: Long) {
         StatusChip(
             Icons.Rounded.Router,
             when {
+                state.roofOnline -> "Controller off"
                 !state.deviceOnline -> "Controller offline"
                 late -> "Controller · no reply for ${ageMs / 1000}s"
                 else -> "Controller online"
             },
             when {
+                state.roofOnline -> neutral
                 !state.deviceOnline -> bad
                 late -> Color(0xFFF59E0B)
                 else -> good
@@ -488,16 +547,16 @@ private fun StatusRow(state: UiState, now: Long) {
             pulse = state.deviceOnline && !late
         )
         val st = state.status
-        val sensorOk = state.deviceOnline && st != null && st.sensorOnline && st.usable
+        val sensorOk = state.levelsLive && st != null && st.sensorOnline && st.usable
         StatusChip(
             if (sensorOk) Icons.Rounded.Sensors else Icons.Rounded.SensorsOff,
             when {
-                !state.deviceOnline || st == null -> "Sensor —"
+                !state.levelsLive || st == null -> "Sensor —"
                 !st.sensorOnline -> "Sensor offline"
                 sensorOk -> "Sensor OK" + (st.sensorRssi?.let { " · $it dBm" } ?: "")
                 else -> "Sensor · ${st.sensorState.label}"
             },
-            if (sensorOk) good else if (state.deviceOnline) bad else neutral
+            if (sensorOk) good else if (state.levelsLive) bad else neutral
         )
         if (state.deviceOnline && state.rssi != null) {
             StatusChip(Icons.Rounded.SignalCellularAlt, "Controller ${state.rssi} dBm", neutral)
@@ -532,7 +591,7 @@ private fun etaText(state: UiState): String {
         return if (m <= 0) "Almost full" else "Full in ~${formatDuration(m)}"
     }
     if (state.pumpOn) return "Filling"
-    if (dist != null && dist < st.startCm) {
+    if (state.deviceOnline && dist != null && dist < st.startCm) {
         return "Auto start at ${st.startCm.roundToInt()} cm"
     }
     return "—"
@@ -545,10 +604,11 @@ private fun PumpDock(state: UiState, vm: MainViewModel) {
     val st = state.status
     val c = MaterialTheme.colorScheme
     val amber = Color(0xFFF59E0B)
-    val pressing = state.busy || st?.busy == true
+    val pressing = state.busy || (state.deviceOnline && st?.busy == true)
     val tickNow = rememberNow(250L)          // counted down on the phone between polls, so it ticks every second
 
     val (line, lineColor) = when {
+        state.roofOnline -> "The ground controller is off. Levels only." to c.onSurfaceVariant
         !state.deviceOnline || st == null -> "Waiting for the controller" to c.onSurfaceVariant
         pressing -> "Pressing the switch…" to amber
         st.forced -> "Forced run, stops in ${secondsText(state.forcedTick?.left(tickNow) ?: st.forcedLeftS)}" to c.error
@@ -571,9 +631,9 @@ private fun PumpDock(state: UiState, vm: MainViewModel) {
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    if (state.pumpOn) "Pump is ON" else "Pump is OFF",
+                    when { !state.deviceOnline -> "Pump not available"; state.pumpOn -> "Pump is ON"; else -> "Pump is OFF" },
                     style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                    color = if (state.pumpOn) c.primary else c.onSurface
+                    color = when { !state.deviceOnline -> c.onSurfaceVariant; state.pumpOn -> c.primary; else -> c.onSurface }
                 )
                 Text(line, style = MaterialTheme.typography.bodySmall, color = lineColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(end = 6.dp)) {
@@ -587,7 +647,7 @@ private fun PumpDock(state: UiState, vm: MainViewModel) {
                     ) { Text("Manual") }
                 }
             }
-            PumpButton(on = state.pumpOn, enabled = state.deviceOnline, busy = pressing, diameter = 82.dp) { vm.onPumpButton() }
+            PumpButton(on = state.deviceOnline && state.pumpOn, enabled = state.deviceOnline, busy = pressing, diameter = 82.dp) { vm.onPumpButton() }
         }
     }
 }

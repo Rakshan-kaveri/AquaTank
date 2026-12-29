@@ -1,0 +1,24 @@
+[Unit]
+Description=AquaTank relay (app to ESP32 over the internet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/aquatank/aquatank_relay.py
+Restart=always
+RestartSec=3
+LoadCredential=house.key:/etc/aquatank/house.key
+StateDirectory=aquatank
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

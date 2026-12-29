@@ -36,7 +36,22 @@ data class AppSettings(
     val tank2FullAlerts: Boolean = false,
     /** Check the tanks every 15 minutes even when the app is closed. */
     val backgroundCheck: Boolean = true,
-)
+    /** The roof board's address on the home network. Learned from the ground board. */
+    val roofIp: String = "",
+    /** Pairing code of the internet server, "" = not used. */
+    val pairingCode: String = "",
+    /** The hotspot the roof board opens when the home Wi-Fi is gone. Learned from the roof board. */
+    val hotspotSsid: String = "",
+    val hotspotPass: String = "",
+) {
+    val pairing: Pairing? get() = Pairing.parse(pairingCode)
+
+    /** There is at least one way to look for the boards. */
+    val configured: Boolean get() = deviceIp.isNotBlank() || pairingCode.isNotBlank()
+}
+
+/** A board's link to the internet server. [id] says which pairing it uses, "" = none. */
+data class CloudState(val on: Boolean, val up: Boolean, val badKey: Boolean, val id: String)
 
 /**
  * The second tank's shape, stored on the ground ESP32. It is display only: nothing switches a pump for it.
@@ -186,6 +201,16 @@ data class DeviceStatus(
     val firmware: String = "",
     /** Last time (epoch s) the roof board filled a gap in the history; 0 = not since the controller started. */
     val filledAt: Long = 0,
+    /** Came straight from the roof board: levels only, nothing in here about the pump is real. */
+    val fromRoof: Boolean = false,
+    /** Roof board only: it still uses default tank sizes because it never heard from the ground board. */
+    val sizesKnown: Boolean = true,
+    /** Roof board only: whether it can reach the ground board right now. */
+    val groundOnline: Boolean = false,
+    /** Ground board only: where the roof board is on the home network. */
+    val roofIp: String = "",
+    /** This board's link to the internet server; null = firmware older than 2.1. */
+    val cloud: CloudState? = null,
 )
 
 /** The second tank, as reported by the controller. */
@@ -398,6 +423,13 @@ object JsonCodec {
             tank2 = j.optJSONObject("tank2")?.let { tank2StatusFrom(it) },
             firmware = j.optString("fw", ""),
             filledAt = j.optLong("filledAt", 0),
+            fromRoof = j.optString("source", "") == "roof",
+            sizesKnown = j.optBoolean("sizesKnown", true),
+            groundOnline = j.optBoolean("groundOnline", false),
+            roofIp = j.optString("roofIp", ""),
+            cloud = j.optJSONObject("cloud")?.let {
+                CloudState(it.optBoolean("on", false), it.optBoolean("up", false), it.optBoolean("badKey", false), it.optString("id", ""))
+            },
         )
     }
 

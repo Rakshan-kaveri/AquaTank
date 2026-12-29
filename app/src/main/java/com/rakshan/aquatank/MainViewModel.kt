@@ -4,7 +4,13 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rakshan.aquatank.data.AppSettings
+import com.rakshan.aquatank.data.Board
+import com.rakshan.aquatank.data.BoardOffline
+import com.rakshan.aquatank.data.Connector
 import com.rakshan.aquatank.data.ControllerConfig
+import com.rakshan.aquatank.data.Link
+import com.rakshan.aquatank.data.NoReply
+import com.rakshan.aquatank.data.Pairing
 import com.rakshan.aquatank.data.ControllerError
 import com.rakshan.aquatank.data.ControllerLogEntry
 import com.rakshan.aquatank.data.DemoPumpDevice
@@ -35,6 +41,7 @@ import com.rakshan.aquatank.system.TankAlerts
 import com.rakshan.aquatank.system.TankCheckJob
 import com.rakshan.aquatank.system.Notifier
 import com.rakshan.aquatank.system.ReminderScheduler
+import com.rakshan.aquatank.system.RoofHotspot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +50,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -62,9 +70,12 @@ data class UiState(
     val settings: AppSettings = AppSettings(),
     val settingsLoaded: Boolean = false,
     val status: DeviceStatus? = null,
+    /** The ground board answers: levels and pump control. */
     val deviceOnline: Boolean = false,
+    /** Only the roof board answers: levels, no pump control. */
+    val roofOnline: Boolean = false,
     val net: NetInfo = NetInfo(),
-    /** How the controller is reached right now ("Home Wi-Fi", "Tailscale"), null until connected. */
+    /** How the board is reached right now ("Home Wi-Fi", "Tailscale", "Internet", "Roof hotspot"), null until connected. */
     val via: String? = null,
     val lastSeenMs: Long = 0L,
     val busy: Boolean = false,
@@ -89,6 +100,9 @@ data class UiState(
     val testResult: String? = null,
     val scanning: Boolean = false,
     val scanProgress: Int = 0,
+    val pairing: Boolean = false,
+    val pairResult: String? = null,
+    val hotspot: RoofHotspot.Phase = RoofHotspot.Phase.OFF,
     // controller's own log
     val controllerLog: List<ControllerLogEntry> = emptyList(),
     val logLoading: Boolean = false,
@@ -102,8 +116,11 @@ data class UiState(
     val onWifi: Boolean get() = net.wifi
     val route: Route get() = net.routeTo(settings.deviceIp)
 
+    /** Levels are coming in right now, from either board. */
+    val levelsLive: Boolean get() = deviceOnline || roofOnline
+
     /** How long without a reply before the "Controller online" chip shows its age. */
-    val staleAfterMs: Long get() = if (via == "Home Wi-Fi") 7_000 else 12_000
+    val staleAfterMs: Long get() = if (via == Connector.HOME_WIFI && deviceOnline) 7_000 else 15_000
 
     val hasData: Boolean get() = status?.levelPct != null
     val level: Float get() = status?.levelPct ?: 0f
@@ -144,6 +161,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** "host|network" the controller was last confirmed at; null means check again with /api/hello. */
     @Volatile private var verifiedFor: String? = null
+    /** The way in use, null = look for one. */
+    @Volatile private var link: Link? = null
+    @Volatile private var lastConnectMs = 0L
+    @Volatile private var lastSavedCheckMs = 0L
+    private val hotspot = RoofHotspot(app)
+    private val setupLock = Mutex()
+    @Volatile private var setupDoneFor: String? = null
     @Volatile private var failures = 0
     /** Bumped on every network change so answers from the old network are thrown away. */
     private val netGen = AtomicLong(0)
@@ -158,20 +182,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var prev: AppSettings? = null
             store.flow.collect { s ->
                 val p = prev
-                if (p == null || p.demoMode != s.demoMode || p.deviceIp != s.deviceIp) {
-                    device = if (s.demoMode || s.deviceIp.isBlank()) demo else HttpPumpDevice(s.deviceIp)
+                val moved = p == null || p.demoMode != s.demoMode || p.deviceIp != s.deviceIp || p.pairingCode != s.pairingCode
+                if (moved) {
+                    device = if (s.demoMode || !s.configured) demo else HttpPumpDevice(s.deviceIp.ifBlank { "0.0.0.0" })
+                    link = null
                     verifiedFor = null
+                    lastSavedCheckMs = 0L
                     failures = 0
                     netGen.incrementAndGet()
                     _state.update {
                         it.copy(
-                            deviceOnline = false, status = null, history = emptyList(), config = null,
+                            deviceOnline = false, roofOnline = false, status = null, lastSeenMs = 0L, history = emptyList(), config = null,
                             controllerLog = emptyList(), via = null, pendingTick = null, forcedTick = null, scheduleTick = null,
                             levelHistory = null, historyError = null, historySyncedMs = 0L,
                         )
                     }
                     // show this controller's saved graph straight away; fresh data follows once it's online
-                    val key = if (s.demoMode) "demo" else Ipv4.host(s.deviceIp)
+                    val key = if (s.demoMode) "demo" else Ipv4.host(s.deviceIp).ifBlank { s.pairing?.host ?: "" }
                     historyKey = key
                     if (key.isNotBlank()) viewModelScope.launch {
                         val cached = historyStore.load(key)
@@ -179,7 +206,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     if (p != null) {
                         log(
-                            if (s.demoMode) "Switched to demo mode" else "Connecting to controller at ${s.deviceIp}",
+                            if (s.demoMode) "Switched to demo mode" else "Connecting to the tanks",
                             EventKind.INFO
                         )
                     }
@@ -190,7 +217,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 TankCheckJob.sync(ctx, s)
                 prev = s
                 _state.update { it.copy(settings = s, settingsLoaded = true) }
-                if (p == null || p.demoMode != s.demoMode || p.deviceIp != s.deviceIp) {
+                if (moved) {
                     viewModelScope.launch { refresh(wait = true) }
                 }
             }
@@ -204,6 +231,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // Wi-Fi <-> mobile data, Tailscale on/off...: confirm the controller again on the new route.
                     netGen.incrementAndGet()
                     verifiedFor = null
+                    link = null
                     failures = 0
                     viewModelScope.launch {
                         delay(500) // let the new network settle
@@ -214,9 +242,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         viewModelScope.launch {
+            hotspot.state.collect { h ->
+                val was = _state.value.hotspot
+                if (was == h.phase) return@collect
+                _state.update { it.copy(hotspot = h.phase) }
+                netGen.incrementAndGet()
+                link = null
+                verifiedFor = null
+                if (h.phase == RoofHotspot.Phase.FAILED) {
+                    toast("Couldn't join the roof hotspot. It opens about a minute after the home Wi-Fi goes off, and you have to be near the tanks.")
+                }
+                if (h.phase == RoofHotspot.Phase.ON || was == RoofHotspot.Phase.ON) viewModelScope.launch { refresh(wait = true) }
+            }
+        }
+
+        viewModelScope.launch {
             while (isActive) {
                 delay(pollDelayMs())
-                if (_state.value.deviceOnline) syncHistory()
+                if (_state.value.levelsLive) syncHistory()
                 refresh()
             }
         }
@@ -244,55 +287,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private sealed interface Connect {
-        data class Ok(val transport: HttpPumpDevice.Transport, val via: String) : Connect
-        data object WrongDevice : Connect
-        data object NoAnswer : Connect
-    }
-
-    /**
-     * Finds a way to the controller on the current network and checks it really is the controller.
-     * On the home Wi-Fi it tries the Wi-Fi directly first (works even if the router has no internet),
-     * then lets Android route it (through Tailscale when it's on).
-     */
-    private suspend fun connect(dev: HttpPumpDevice, net: NetInfo): Connect {
-        val route = net.routeTo(dev.host)
-        val tries = buildList {
-            net.homeSubnetFor(dev.host)?.let { add(HttpPumpDevice.Transport(it.network, 3000, 4000) to "Home Wi-Fi") }
-            val remote = route != Route.HOME_WIFI
-            add(
-                HttpPumpDevice.Transport(null, if (remote) 6000 else 3000, if (remote) 8000 else 4000) to when {
-                    route == Route.HOME_WIFI && !net.vpn -> "Home Wi-Fi"
-                    net.vpn -> net.vpnName
-                    else -> "Internet"
-                }
-            )
-        }
-        var somethingElse = false
-        for ((t, via) in tries) {
-            when (dev.probe(t)) {
-                HttpPumpDevice.Probe.CONTROLLER -> return Connect.Ok(t, via)
-                HttpPumpDevice.Probe.OTHER_DEVICE -> somethingElse = true
-                HttpPumpDevice.Probe.NO_ANSWER -> Unit
-            }
-        }
-        return if (somethingElse) Connect.WrongDevice else Connect.NoAnswer
-    }
+    private fun connector(st: UiState = _state.value) = Connector(st.settings, st.net, hotspot.state.value.network)
 
     private fun homeRange(host: String): String =
         if (Ipv4.isValid(host)) host.substringBeforeLast('.') + ".0/24" else "your home network"
 
-    private fun unreachable(route: Route, net: NetInfo, host: String): Pair<String, String> = when (route) {
-        Route.NONE -> "No internet connection" to "Turn on Wi-Fi or mobile data."
-        Route.HOME_WIFI -> "Controller not responding" to
-            "Your phone is on the home Wi-Fi but the controller at $host didn't answer. Check that it has power and is on the Wi-Fi."
-        Route.VPN -> "Can't reach home through ${net.vpnName}" to
-            "Check that ${net.vpnName} is connected and that the Tailscale device at home is on and shares " +
-            "${homeRange(host)} as a subnet route (approved in the Tailscale admin console). An exit node alone " +
-            "only carries internet traffic. If that's all set, the controller may be off."
-        Route.OTHER_WIFI, Route.MOBILE -> "You're away from home" to
-            "Turn on Tailscale on this phone to reach the controller from anywhere. A Tailscale device at home " +
-            "must share ${homeRange(host)} as a subnet route."
+    /** What to tell the person when neither board answers: a title and what to do. */
+    private fun unreachable(st: UiState, r: Connector.Result.Nothing): Pair<String, String> {
+        val s = st.settings
+        val net = st.net
+        val host = Ipv4.host(s.deviceIp)
+        val night = if (s.hotspotSsid.isNotBlank()) " Near the tanks you can still read the levels from the roof hotspot." else ""
+        return when {
+            r.badKey -> "The pairing code is no longer right" to
+                "The internet server doesn't accept it. Paste the new code under Settings, Connection."
+            r.serverUp -> "Both boards are offline" to
+                "The internet server works, but no board is connected to it. The home Wi-Fi is probably off.$night"
+            !net.connected -> "No internet connection" to "Turn on Wi-Fi or mobile data.$night"
+            s.deviceIp.isBlank() -> "Can't reach the internet server" to "${s.pairing?.host} doesn't answer. Check that the VM is running."
+            net.routeTo(host) == Route.HOME_WIFI -> "Nothing answers at home" to
+                "Your phone is on the home Wi-Fi, but neither the controller at $host nor the roof board answered. " +
+                "Check that they have power and are on the Wi-Fi.$night"
+            net.vpn -> "Can't reach home through ${net.vpnName}" to
+                "Check that the Tailscale device at home is on and shares ${homeRange(host)} as a subnet route " +
+                "(approved in the Tailscale admin console). An exit node alone only carries internet traffic. " +
+                "If that's all set, the home Wi-Fi may be off.$night"
+            s.pairing != null -> "Can't reach the internet server" to
+                "${s.pairing?.host} doesn't answer. Check that the VM is running, or turn on Tailscale.$night"
+            else -> "You're away from home" to
+                "Turn on Tailscale on this phone, or set up internet access under Settings, Connection.$night"
+        }
     }
 
     private suspend fun poll() {
@@ -307,64 +331,134 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (_state.value.config == null && !_state.value.configLoading) loadConfig()
             return
         }
-        if (s.deviceIp.isBlank()) {
+        if (!s.configured) {
             goOffline("Set up the controller in Settings", "Use Find controller automatically while the phone is on the home Wi-Fi.")
             return
         }
-        val dev = device as? HttpPumpDevice ?: return
-        val net = before.net
-        val route = net.routeTo(dev.host)
-        if (route == Route.NONE) {
-            val (t, h) = unreachable(route, net, dev.host)
-            goOffline(t, h)
-            return
-        }
-
         val gen = netGen.get()
-        val key = dev.host + "|" + net.hashCode()
-        var via = before.via
-        if (verifiedFor != key) {
-            val c = connect(dev, net)
+        val started = System.currentTimeMillis()
+        val current = link
+        val again = when {
+            current == null || verifiedFor == null -> true
+            current.best -> false
+            // the roof board says the ground board is back: move over right away
+            current.board == Board.ROOF && before.status?.groundOnline == true -> started - lastConnectMs > 4_000
+            else -> started - lastConnectMs > 60_000
+        }
+        val l: Link
+        if (again) {
+            val r = connector(before).connect()
             if (gen != netGen.get()) return // the network changed meanwhile; the next poll redoes this
-            when (c) {
-                is Connect.Ok -> {
-                    dev.transport = c.transport
-                    verifiedFor = key
-                    via = c.via
-                }
-                Connect.WrongDevice -> {
+            lastConnectMs = System.currentTimeMillis()
+            when (r) {
+                is Connector.Result.Found -> l = r.link
+                Connector.Result.WrongDevice -> {
+                    link = null
                     goOffline(
-                        "A different device answered at ${dev.host}",
+                        "A different device answered at ${Ipv4.host(s.deviceIp)}",
                         "This Wi-Fi uses the same addresses as your home network, so the app can't reach home through it. " +
-                            if (net.vpn) "Turn off Wi-Fi so the app goes through ${net.vpnName}." else "Use mobile data with Tailscale on."
+                            when {
+                                before.net.vpn -> "Turn off Wi-Fi so the app goes through ${before.net.vpnName}."
+                                else -> "Use mobile data with Tailscale on, or set up internet access under Settings, Connection."
+                            }
                     )
                     return
                 }
-                Connect.NoAnswer -> {
-                    val (t, h) = unreachable(route, net, dev.host)
+                is Connector.Result.Nothing -> {
+                    link = null
+                    val (t, h) = unreachable(before, r)
                     goOffline(t, h)
+                    if (r.serverUp) showLastKnown(s)
                     return
                 }
             }
+            if (current?.board != l.board) failures = 0
+            link = l
+            verifiedFor = l.via
+            if (l.board == Board.GROUND) device = l.dev
+        } else {
+            l = current!!
         }
 
         val st = try {
-            dev.status()
+            l.dev.status()
         } catch (e: Exception) {
             if (gen != netGen.get()) return
             failures++
-            // One lost reply over Tailscale is normal: only give up after two in a row.
-            if (failures >= 2 || !before.deviceOnline) {
-                verifiedFor = null
-                val (t, h) = unreachable(route, net, dev.host)
-                goOffline(t, h)
-            }
+            // One lost reply from far away is normal: only look for another way after two in a row,
+            // or at once when the server says the board is gone.
+            if (failures >= 2 || !before.levelsLive || e is BoardOffline) link = null
+            if (failures >= 4 || !before.levelsLive) goOffline("No reply", "Looking for another way to the tanks…")
             return
         }
         if (gen != netGen.get()) return
         failures = 0
-        onStatus(st, before, via)
-        if (_state.value.config == null && !_state.value.configLoading) loadConfig()
+        if (st.fromRoof) {
+            onRoofStatus(st, _state.value, l)
+        } else {
+            onStatus(st, _state.value, l.via)
+            if (_state.value.config == null && !_state.value.configLoading) loadConfig()
+        }
+        if (!l.internet) learn(l, st)
+    }
+
+    /** The ground board is off, the roof board isn't: show its levels. Nothing here is about the pump. */
+    private fun onRoofStatus(st: DeviceStatus, before: UiState, l: Link) {
+        val now = System.currentTimeMillis()
+        if (!before.roofOnline) log("Ground controller is off, levels come from the roof board via ${l.via}", EventKind.INFO)
+        TankAlerts.check(ctx, st, before.settings).forEach { alert(it.title, it.text) }
+        _state.update {
+            it.copy(
+                status = st, deviceOnline = false, roofOnline = true, lastSeenMs = now, via = l.via,
+                history = st.levelPct?.let { p -> (before.history + LevelPoint(now, p)).takeLast(MAX_HISTORY) } ?: before.history,
+                offlineReason = null, offlineHint = null, pendingPrefix = null, pendingTick = null, forcedTick = null, scheduleTick = null,
+                historySyncedMs = if (before.roofOnline) it.historySyncedMs else 0L,
+            )
+        }
+    }
+
+    /** Both boards are offline: the server still has their last reading. */
+    private suspend fun showLastKnown(s: AppSettings) {
+        val now = System.currentTimeMillis()
+        if (now - lastSavedCheckMs < 60_000L) return
+        lastSavedCheckMs = now
+        val (st, ageS) = HttpPumpDevice.lastKnown(s.pairing ?: return) ?: return
+        val at = now - ageS * 1000
+        if (_state.value.levelsLive || at <= _state.value.lastSeenMs) return     // what is on screen is fresher
+        // the pump part of an old reading would only mislead
+        _state.update { it.copy(status = st.copy(pumpOn = false, pending = "", alarm = null, scheduleLeftS = 0, forced = false), lastSeenMs = at) }
+    }
+
+    /**
+     * Once per connection on the home network: remember where the roof board is and its hotspot password, and give
+     * a board that has no internet pairing yet (new, or replaced) the one this phone uses.
+     */
+    private fun learn(l: Link, st: DeviceStatus) {
+        val s = _state.value.settings
+        if (st.roofIp.isNotBlank() && st.roofIp != s.roofIp && Ipv4.isPrivate(st.roofIp)) {
+            updateSettings { it.copy(roofIp = st.roofIp) }
+            return                                                              // next poll goes on with the address known
+        }
+        if (l.via == Connector.HOTSPOT) return
+        val key = "${l.board}|${l.dev.host}|${s.roofIp}|${s.pairingCode}|${netGen.get()}"
+        if (setupDoneFor == key) return
+        setupDoneFor = key
+        viewModelScope.launch {
+            setupLock.withLock {
+                val c = connector()
+                val pairing = s.pairing
+                if (l.board == Board.GROUND && pairing != null && st.cloud?.on == false) runCatching { l.dev.setCloud(pairing) }
+                val roof = if (l.board == Board.ROOF) l else c.direct(Board.ROOF) ?: return@withLock
+                runCatching {
+                    val (ssid, pass) = roof.dev.hotspot()
+                    val now = _state.value.settings
+                    if (ssid.isNotBlank() && (ssid != now.hotspotSsid || pass != now.hotspotPass)) {
+                        updateSettings { it.copy(hotspotSsid = ssid, hotspotPass = pass) }
+                    }
+                }
+                if (pairing != null) runCatching { if (roof.dev.cloudId().isBlank()) roof.dev.setCloud(pairing) }
+            }
+        }
     }
 
     /** Keeps the running countdown if the new value agrees with it, so the display never jumps. */
@@ -383,7 +477,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             log(if (s.demoMode) "Demo controller online" else "Controller online" + (via?.let { " via $it" } ?: ""), EventKind.INFO)
         }
 
-        if (old != null) {
+        if (old != null && before.deviceOnline) {
             if (old.pumpOn != st.pumpOn) {
                 if (st.pumpOn) {
                     log("Pump turned ON — ${st.reason}", EventKind.PUMP)
@@ -398,7 +492,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         TankAlerts.check(ctx, st, s).forEach { alert(it.title, it.text) }
         // the roof board just handed over a night's readings: fetch them now
-        val gapFilled = st.filledAt > 0 && st.filledAt != old?.filledAt
+        val gapFilled = before.roofOnline || st.filledAt > 0 && st.filledAt != old?.filledAt
 
         val history = st.levelPct?.let { (before.history + LevelPoint(now, it)).takeLast(MAX_HISTORY) } ?: before.history
         val m = PENDING_RE.matchEntire(st.pending.trim())
@@ -410,6 +504,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 status = st,
                 deviceOnline = true,
+                roofOnline = false,
                 lastSeenMs = now,
                 via = via,
                 history = history,
@@ -425,19 +520,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun goOffline(reason: String, hint: String? = null) {
-        val wasOnline = _state.value.deviceOnline
+        val wasOnline = _state.value.levelsLive
         _state.update {
             it.copy(
-                deviceOnline = false, offlineReason = reason, offlineHint = hint, via = null,
-                pendingTick = null, forcedTick = null, scheduleTick = null,
+                deviceOnline = false, roofOnline = false, offlineReason = reason, offlineHint = hint, via = null,
+                pendingTick = null, forcedTick = null, scheduleTick = null, history = emptyList(),
             )
         }
-        if (wasOnline) log("Controller offline: $reason", EventKind.ERROR)
+        if (wasOnline) log("Offline: $reason", EventKind.ERROR)
     }
 
     /** A short, human message for a failed request. */
     private fun friendly(e: Throwable, command: Boolean = false): String = when (e) {
-        is ControllerError -> e.message ?: "The controller refused"
+        is ControllerError, is NoReply -> e.message ?: "The controller refused"
+        is BoardOffline -> "The ground controller isn't online"
         is SocketTimeoutException -> if (command) {
             "No reply from the controller. The command may still have reached it — wait for the status to update before trying again."
         } else {
@@ -445,6 +541,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         else -> "Couldn't reach the controller"
     }
+
+    private fun pumpBlocked(s: UiState): String =
+        if (s.roofOnline) "The ground controller is off, so the pump can't be switched" else s.offlineReason ?: "Controller is offline"
 
     // ---------------------------------------------------------------- pump actions
 
@@ -454,7 +553,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun requestStart() {
         val s = _state.value
-        if (!s.deviceOnline) { toast(s.offlineReason ?: "Controller is offline"); return }
+        if (!s.deviceOnline) { toast(pumpBlocked(s)); return }
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             runCatching { device.start(force = false) }
@@ -488,7 +587,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopPump() {
         val s = _state.value
-        if (!s.deviceOnline) { toast(s.offlineReason ?: "Controller is offline"); return }
+        if (!s.deviceOnline) { toast(pumpBlocked(s)); return }
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             runCatching { device.stop() }
@@ -502,7 +601,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoMode(auto: Boolean) {
         val s = _state.value
         if (s.autoMode == auto) return
-        if (!s.deviceOnline) { toast(s.offlineReason ?: "Controller is offline"); return }
+        if (!s.deviceOnline) { toast(pumpBlocked(s)); return }
         viewModelScope.launch {
             runCatching { device.setAuto(auto) }
                 .onSuccess {
@@ -562,7 +661,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves tank 2's shape without touching anything about the pump. */
     fun saveTank2(c: Tank2Config) {
         c.validate()?.let { toast(it); return }
-        if (!_state.value.deviceOnline) { toast(_state.value.offlineReason ?: "Controller is offline"); return }
+        if (!_state.value.deviceOnline) { toast(if (_state.value.roofOnline) "Switch the ground controller on to change this" else _state.value.offlineReason ?: "Controller is offline"); return }
         _state.update { it.copy(savingConfig = true) }
         viewModelScope.launch {
             runCatching { device.saveTank2(c) }
@@ -639,12 +738,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (addr.isBlank()) return
         _state.update { it.copy(testing = true, testResult = null) }
         viewModelScope.launch {
-            val net = _state.value.net
-            val dev = HttpPumpDevice(addr)
-            val text = when (val c = connect(dev, net)) {
-                is Connect.Ok -> "✓ Found the AquaTank controller at ${dev.host} via ${c.via}"
-                Connect.WrongDevice -> "✗ Something answered at ${dev.host}, but it isn't the AquaTank controller"
-                Connect.NoAnswer -> "✗ " + unreachable(net.routeTo(dev.host), net, dev.host).let { (t, h) -> "$t. $h" }
+            val st = _state.value
+            val host = Ipv4.host(addr)
+            val text = when (val r = Connector(st.settings.copy(deviceIp = addr), st.net).checkAddress()) {
+                is Connector.Result.Found -> "✓ Found the AquaTank controller at $host via ${r.link.via}"
+                Connector.Result.WrongDevice -> "✗ Something answered at $host, but it isn't the AquaTank controller"
+                is Connector.Result.Nothing -> "✗ No answer from $host. " + when {
+                    st.net.routeTo(host) == Route.HOME_WIFI -> "Check that the controller has power."
+                    st.net.vpn -> "Check the subnet route of the Tailscale device at home, and that the controller has power."
+                    else -> "This test needs the home Wi-Fi or Tailscale."
+                }
             }
             _state.update { it.copy(testing = false, testResult = text) }
         }
@@ -666,6 +769,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (found != null) {
                 store.update { it.copy(deviceIp = found.ip, demoMode = false) }
                 verifiedFor = null
+                link = null
                 val via = if (found.viaVpn) net.vpnName else "Wi-Fi"
                 _state.update { it.copy(scanning = false, testResult = "✓ Found the controller at ${found.ip} via $via — saved") }
                 refresh(wait = true)
@@ -683,6 +787,76 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------------------------------------------------------- internet access
+
+    /**
+     * Checks a pasted pairing code with the server, saves it and hands both boards their part. The boards only
+     * take it on the home network. One that can't be reached now gets it by itself the next time the app sees it there.
+     */
+    fun pair(code: String) {
+        val p = Pairing.parse(code)
+        if (p == null) {
+            _state.update { it.copy(pairResult = "✗ That isn't a pairing code. It looks like https://address/#long-key") }
+            return
+        }
+        _state.update { it.copy(pairing = true, pairResult = null) }
+        viewModelScope.launch {
+            val text = when (HttpPumpDevice.pingServer(p)) {
+                null -> "✗ ${p.host} doesn't answer. Is the server installed, and is this phone online?"
+                false -> "✗ The server is there, but it doesn't accept this code. Copy it again, or show it with: sudo bash install.sh --code"
+                true -> {
+                    store.update { it.copy(pairingCode = p.code, demoMode = false) }
+                    val c = connector()
+                    val missing = Board.entries.filterNot { b ->
+                        val dev = c.direct(b)?.dev
+                        dev != null && runCatching { dev.setCloud(p) }.isSuccess
+                    }
+                    when (missing.size) {
+                        0 -> "✓ Done. Both boards connect to the server within a few seconds."
+                        1 -> "✓ Saved. The ${if (missing[0] == Board.ROOF) "roof" else "ground"} board couldn't be reached. " +
+                            "It gets its key when it is on and you open the app at home."
+                        else -> "✓ This phone is paired. If the boards aren't yet, open the app once at home while both are on (firmware 2.1)."
+                    }
+                }
+            }
+            _state.update { it.copy(pairing = false, pairResult = text) }
+            refresh(wait = true)
+        }
+    }
+
+    /** Forgets the server on this phone and, when they can be reached, on both boards. */
+    fun unpair() {
+        _state.update { it.copy(pairing = true, pairResult = null) }
+        viewModelScope.launch {
+            val c = connector()
+            store.update { it.copy(pairingCode = "") }
+            val missing = Board.entries.filterNot { b ->
+                val dev = c.direct(b)?.dev
+                dev != null && runCatching { dev.setCloud(null) }.isSuccess
+            }
+            _state.update {
+                it.copy(
+                    pairing = false,
+                    pairResult = if (missing.isEmpty()) "✓ Internet access is off." else
+                        "✓ Off on this phone. ${if (missing.size == 2) "The boards" else "One board"} couldn't be reached and still " +
+                            "calls the server. To shut everything out, make a new key there: sudo bash install.sh --new-key"
+                )
+            }
+        }
+    }
+
+    fun joinHotspot() {
+        val s = _state.value.settings
+        if (s.hotspotSsid.isBlank()) { toast("Open the app once at home while the roof board is on, so it can learn the hotspot's password"); return }
+        hotspot.join(s.hotspotSsid, s.hotspotPass)
+    }
+
+    fun leaveHotspot() = hotspot.leave()
+
+    override fun onCleared() {
+        hotspot.leave()
+    }
+
     // ---------------------------------------------------------------- level history
 
     fun setHistoryRange(hours: Int) = _state.update { it.copy(historyRangeH = hours) }
@@ -693,7 +867,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun syncHistory(force: Boolean = false) {
         val st = _state.value
-        if (st.historyLoading || !st.deviceOnline) return
+        if (st.historyLoading || !st.levelsLive) return
+        val from = if (st.roofOnline) link?.dev ?: return else device
         val nowMs = System.currentTimeMillis()
         if (!force && nowMs - st.historySyncedMs < 4 * 60_000L) return
         val key = historyKey
@@ -703,8 +878,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Always look back 13 h: the roof board can fill in up to 12 h of older points after a night off.
             // Phones that only have tank 1's history (from app 1.x) fetch the whole week once.
             val firstTank2 = _state.value.tank2 != null && have?.tank2 == null
-            val since = if (have == null || firstTank2) 0L else (have.lastT - 13 * 3600).coerceAtLeast(0)
-            runCatching { device.history(since) }
+            // The roof board only adds what the phone doesn't have: it knows nothing about the pump, the ground board does.
+            val since = when {
+                have == null -> 0L
+                st.roofOnline -> have.lastT + 1
+                firstTank2 -> 0L
+                else -> (have.lastT - 13 * 3600).coerceAtLeast(0)
+            }
+            runCatching { from.history(since) }
                 .onSuccess { fresh ->
                     if (historyKey != key) return@onSuccess
                     val merged = (have ?: LevelHistory()).merge(fresh, nowMs / 1000)

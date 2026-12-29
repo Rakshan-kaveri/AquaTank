@@ -53,11 +53,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.rakshan.aquatank.MainViewModel
 import com.rakshan.aquatank.UiState
+import com.rakshan.aquatank.data.Connector
 import com.rakshan.aquatank.data.ControllerConfig
 import com.rakshan.aquatank.data.Ipv4
 import com.rakshan.aquatank.data.Route
@@ -166,9 +169,10 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, open: String, onOpen: (Str
                 Icons.Rounded.Router, "Connection",
                 when {
                     s.demoMode -> "Demo mode"
-                    s.deviceIp.isBlank() -> "Not set up"
-                    state.deviceOnline -> "${s.deviceIp}, connected"
-                    else -> "${s.deviceIp}, offline"
+                    !s.configured -> "Not set up"
+                    state.deviceOnline -> "Connected, ${state.via ?: s.deviceIp}"
+                    state.roofOnline -> "Roof board only, ${state.via ?: ""}"
+                    else -> "Offline"
                 },
                 open == "connection", { toggle("connection") }
             ) {
@@ -227,25 +231,33 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, open: String, onOpen: (Str
                 if (!s.demoMode) {
                     val net = state.net
                     val now = when {
-                        state.deviceOnline && state.via == "Home Wi-Fi" -> "Connected directly over the home Wi-Fi."
-                        state.deviceOnline && state.via != null -> "Connected from outside through ${state.via}."
+                        state.levelsLive && state.via == Connector.HOTSPOT -> "Connected to the roof board's own hotspot."
+                        state.levelsLive && state.via == Connector.HOME_WIFI -> "Connected directly over the home Wi-Fi."
+                        state.levelsLive && state.via == Connector.INTERNET -> "Connected over the internet through ${s.pairing?.host ?: "your server"}."
+                        state.levelsLive && state.via != null -> "Connected from outside through ${state.via}."
                         !net.connected -> "This phone has no network right now."
                         state.route == Route.HOME_WIFI -> "On the home Wi-Fi, but the controller isn't answering."
                         net.vpn -> "${net.vpnName} is on, but the controller can't be reached through it."
+                        s.pairing != null -> "Away from home, and the internet server can't reach the boards."
                         else -> "Away from home and Tailscale is off."
                     }
                     Text(now, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 }
-                Text(
-                    "At home the app talks to the controller over Wi-Fi. Away from home it goes through Tailscale " +
-                        "automatically — no setting to switch. For that, a Tailscale device at home (PC, old phone or " +
-                        "Raspberry Pi that stays on) must share the home network: turn on its subnet router for " +
-                        "${homeRangeOf(s.deviceIp)}, approve the route in the Tailscale admin console, and keep " +
-                        "\"Use Tailscale subnets\" on in this phone's Tailscale app. An exit node alone isn't enough: it only " +
-                        "carries internet traffic. Keep the controller's IP reserved in the router so it never changes.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                InternetAccess(state, vm)
+                GroupTitle("Tailscale")
+                HelpText(
+                    "Works too, with nothing to switch: at home the app goes straight over Wi-Fi, away it uses Tailscale if it is on, " +
+                        "then your server. A Tailscale device that stays on at home must share ${homeRangeOf(s.deviceIp)} as a subnet " +
+                        "route, approved in the Tailscale admin console. An exit node alone isn't enough."
                 )
+                if (s.hotspotSsid.isNotBlank()) {
+                    GroupTitle("Roof hotspot")
+                    HelpText(
+                        "When the home Wi-Fi is off, the roof board opens its own network so you can still read both levels nearby. " +
+                            "The Home screen offers to connect. By hand: ${s.hotspotSsid}, password ${s.hotspotPass}"
+                    )
+                }
+                HelpText("Keep the controller's IP reserved in the router so it never changes.")
             }
 
             ExpandCard(
@@ -339,7 +351,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, open: String, onOpen: (Str
                 }
                 SwitchRow(
                     "Check when the app is closed",
-                    "About every 15 minutes, on the home Wi-Fi or through Tailscale. Android may delay it to save battery.",
+                    "About every 15 minutes, from wherever you are. Android may delay it to save battery.",
                     s.backgroundCheck, s.alertsEnabled
                 ) { v -> vm.updateSettings { it.copy(backgroundCheck = v) } }
             }
@@ -361,11 +373,11 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, open: String, onOpen: (Str
                 }
             }
 
-            ExpandCard(Icons.Rounded.Info, "About", "AquaTank 2.0", open == "about", { toggle("about") }) {
+            ExpandCard(Icons.Rounded.Info, "About", "AquaTank 2.1", open == "about", { toggle("about") }) {
                 Text("AquaTank 2.0", style = MaterialTheme.typography.bodyLarge)
                 HelpText(
                     "Controller firmware: " + (state.status?.firmware?.ifBlank { null } ?: "unknown") +
-                        ". Tank 2 and gap-free graphs need firmware 2.0 on both ESP32s."
+                        ". Internet access and levels with the ground controller off need firmware 2.1 on both ESP32s."
                 )
                 OutlinedButton(onClick = { confirmReset = true }, enabled = state.deviceOnline, modifier = Modifier.fillMaxWidth()) {
                     Text("Reset controller settings", color = MaterialTheme.colorScheme.error)
@@ -418,6 +430,7 @@ private fun NotLoaded(state: UiState, vm: MainViewModel) {
     HelpText(
         when {
             state.configLoading -> "Loading settings from the controller…"
+            state.roofOnline -> "The ground controller is off. Switch it on to change these."
             !state.deviceOnline -> "Connect to the controller to change these."
             else -> state.configError ?: "Settings not loaded yet."
         }
@@ -571,6 +584,55 @@ private fun NumberBox(field: NumField, text: MutableMap<String, String>) {
 }
 
 /** An IPv4 address, optionally with http:// or a port. */
+/** Pairing with the person's own server, so the app works from anywhere without Tailscale. */
+@Composable
+private fun InternetAccess(state: UiState, vm: MainViewModel) {
+    val pairing = state.settings.pairing
+    val clipboard = LocalClipboardManager.current
+    var code by remember { mutableStateOf("") }
+    var confirmOff by remember { mutableStateOf(false) }
+    GroupTitle("Internet access")
+    if (pairing == null) {
+        HelpText("Reach the tanks from anywhere through your own server. Install it on your VM (server folder of the project) and paste the pairing code it prints.")
+        OutlinedTextField(
+            value = code, onValueChange = { code = it.trim() }, label = { Text("Pairing code") },
+            placeholder = { Text("https://address/#key") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = { vm.pair(code) }, enabled = code.isNotBlank() && !state.pairing, modifier = Modifier.fillMaxWidth()) {
+            Text(if (state.pairing) "Connecting…" else "Turn on internet access")
+        }
+    } else {
+        HelpText(
+            "On, through ${pairing.host}." + when {
+                state.status?.cloud?.badKey == true -> " The server refuses this board's key. Tap Send to boards again at home."
+                state.levelsLive && state.status?.cloud?.on == false -> " This board has no key yet. Open the app at home while it is on."
+                state.levelsLive && state.status?.cloud == null -> " The controller needs firmware 2.1 for this."
+                else -> ""
+            }
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { vm.pair(pairing.code) }, enabled = !state.pairing) { Text(if (state.pairing) "Working…" else "Send to boards again") }
+            OutlinedButton(onClick = { confirmOff = true }, enabled = !state.pairing) { Text("Turn off") }
+        }
+        TextButton(onClick = { clipboard.setText(AnnotatedString(pairing.code)) }) { Text("Copy the code for another phone") }
+        HelpText("Anyone with this code can run your pump. Give it only to family.")
+    }
+    state.pairResult?.let {
+        Text(
+            it, style = MaterialTheme.typography.bodyMedium,
+            color = if (it.startsWith("✓")) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
+        )
+    }
+    if (confirmOff) AlertDialog(
+        onDismissRequest = { confirmOff = false },
+        title = { Text("Turn off internet access?") },
+        text = { Text("The app then works only on the home Wi-Fi and through Tailscale. You need the pairing code to turn it on again.") },
+        confirmButton = { TextButton(onClick = { confirmOff = false; vm.unpair() }) { Text("Turn off") } },
+        dismissButton = { TextButton(onClick = { confirmOff = false }) { Text("Cancel") } }
+    )
+}
+
 private fun isPlausibleAddress(text: String): Boolean = Ipv4.isValid(text)
 
 private fun homeRangeOf(ip: String): String =

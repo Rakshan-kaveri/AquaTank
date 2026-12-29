@@ -30,6 +30,10 @@ class SettingsStore(private val context: Context) {
         val T2_LOW = booleanPreferencesKey("tank2_low_alerts")
         val T2_FULL = booleanPreferencesKey("tank2_full_alerts")
         val BACKGROUND = booleanPreferencesKey("background_check")
+        val ROOF_IP = stringPreferencesKey("roof_ip")
+        val PAIRING = stringPreferencesKey("pairing_code")
+        val HOTSPOT_SSID = stringPreferencesKey("hotspot_ssid")
+        val HOTSPOT_PASS = stringPreferencesKey("hotspot_pass")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data
@@ -51,6 +55,10 @@ class SettingsStore(private val context: Context) {
             tank2LowAlerts = p[K.T2_LOW] ?: d.tank2LowAlerts,
             tank2FullAlerts = p[K.T2_FULL] ?: d.tank2FullAlerts,
             backgroundCheck = p[K.BACKGROUND] ?: d.backgroundCheck,
+            roofIp = p[K.ROOF_IP] ?: d.roofIp,
+            pairingCode = p[K.PAIRING] ?: d.pairingCode,
+            hotspotSsid = p[K.HOTSPOT_SSID] ?: d.hotspotSsid,
+            hotspotPass = p[K.HOTSPOT_PASS] ?: d.hotspotPass,
         )
     }
 
@@ -68,6 +76,10 @@ class SettingsStore(private val context: Context) {
             p[K.T2_LOW] = n.tank2LowAlerts
             p[K.T2_FULL] = n.tank2FullAlerts
             p[K.BACKGROUND] = n.backgroundCheck
+            p[K.ROOF_IP] = n.roofIp
+            p[K.PAIRING] = n.pairingCode
+            p[K.HOTSPOT_SSID] = n.hotspotSsid
+            p[K.HOTSPOT_PASS] = n.hotspotPass
         }
     }
 }

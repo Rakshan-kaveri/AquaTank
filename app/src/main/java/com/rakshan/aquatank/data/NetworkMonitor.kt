@@ -86,6 +86,14 @@ object Ipv4 {
 
     fun isValid(address: String): Boolean = parse(address) != null
 
+    /** Home-network addresses, which mean nothing outside that network. */
+    fun isPrivate(address: String): Boolean {
+        val v = parse(address) ?: return false
+        val a = (v ushr 24) and 0xFF
+        val b = (v ushr 16) and 0xFF
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+    }
+
     /** Tailscale hands out addresses in 100.64.0.0/10. */
     fun isTailscale(a: Inet4Address): Boolean {
         val b = a.address

@@ -8,6 +8,9 @@
     - Remembers the last 12 hours (one point every 5 minutes). When the ground board has been off,
       e.g. overnight, it gets the missing points as soon as it is back, so the graphs have no gap
     - Finds the controller automatically by its name "tankpump" (no IP typing needed)
+    - Gives the app levels, litres and the last 12 hours by itself, so they still show while the ground board
+      is off. If the home WiFi is gone too, it opens its own hotspot for the app until the WiFi is back
+    - Optional: can be reached from anywhere through your own small server
     - Also shows its own readings at http://<this board's IP>/ for debugging
 
   Setup: copy secrets.example.h to secrets.h in this folder and fill it in.
@@ -31,9 +34,13 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include <sys/time.h>
+#include <atomic>
+#include <Preferences.h>
+#include <WiFiClientSecure.h>
 #include "esp_timer.h"
 
-const char *FW_VERSION = "2.0.0";
+const char *FW_VERSION = "2.1.0";
+const char *CLOUD_NAME = "roof";
 
 // ======================= WIFI =======================
 // Your WiFi name/password live in secrets.h (not in git). Copy secrets.example.h -> secrets.h and fill it in.
@@ -96,6 +103,7 @@ void IRAM_ATTR echoIsr(void *arg) {
 
 // ======================= STATE =======================
 WebServer server(80);
+Preferences prefs;
 
 unsigned long lastPingMs = 0;
 int turn = 0;                                  // whose ping is next
@@ -303,6 +311,29 @@ void loadBuffer() {
   f.close();
 }
 
+// ======================= TANK SIZES =======================
+// Set in the app and kept by the ground board, which sends them along with every answer. This copy is what lets
+// the roof board turn centimetres into a level while the ground board is off.
+struct Sizes { float e1, f1, s1, p1, e2, f2, d2; int32_t on2, low; int32_t known; };
+Sizes Z = { 150, 40, 110, 40, 150, 30, 150, 0, 25, 0 };
+
+void loadSizes() {
+  Sizes t;
+  if (prefs.getBytesLength("sizes") != sizeof(t)) return;
+  prefs.getBytes("sizes", &t, sizeof(t));
+  if (t.e1 > t.f1 && t.e2 > t.f2) Z = t;
+}
+
+void takeSizes(JsonObject c) {
+  Sizes n = Z;
+  n.e1 = c["e1"] | n.e1; n.f1 = c["f1"] | n.f1; n.s1 = c["s1"] | n.s1; n.p1 = c["p1"] | n.p1;
+  n.e2 = c["e2"] | n.e2; n.f2 = c["f2"] | n.f2; n.d2 = c["d2"] | n.d2;
+  n.on2 = (c["on2"] | false) ? 1 : 0; n.low = c["low"] | (int)n.low; n.known = 1;
+  if (!(n.e1 > n.f1) || !(n.e2 > n.f2) || memcmp(&n, &Z, sizeof(n)) == 0) return;   // nonsense, or nothing new
+  Z = n;
+  prefs.putBytes("sizes", &Z, sizeof(Z));
+}
+
 // ======================= TALK TO CONTROLLER =======================
 void findController() {
   lastLookupMs = millis();
@@ -383,6 +414,7 @@ void onGroundReply(const String &reply) {
     struct timeval tv = { (time_t)t, 0 };
     settimeofday(&tv, nullptr);
   }
+  if (d["cfg"].is<JsonObject>()) takeSizes(d["cfg"].as<JsonObject>());
   uint32_t boot = d["boot"] | 0U;
   bool wasAway = !groundOnline && millis() - lastOkMs > 60000UL;
   if (boot != 0 && (boot != groundBoot || wasAway)) { needBackfill = true; backfillAfter = 0; }
@@ -418,6 +450,458 @@ void sendReading() {
   }
 }
 
+// ======================= INTERNET LINK (optional) =======================
+// Lets the app reach this board from anywhere through your own small server (see server/ in the repo).
+// The board always calls out and waits for work, so the router needs no open port. The address and key
+// come from the app (Settings -> Connection), so there is nothing to fill in here.
+// This whole section is the same in both sketches.
+//
+// The network part runs in its own task on the other core, because a secure connection can take seconds.
+// It never touches the pump or the readings: it leaves the request in clPath/clBody, and loop() answers it.
+
+// Root certificates of Let's Encrypt (ISRG) and Google Trust Services, so the board only talks to the real server
+const char CLOUD_ROOTS[] = R"PEM(
+-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw
+CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg
+R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00
+MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT
+ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw
+EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW
++1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9
+ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T
+AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI
+zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW
+tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
+/q4AaOeMSQ+2b1tbFfLn
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIFVzCCAz+gAwIBAgINAgPlk28xsBNJiGuiFzANBgkqhkiG9w0BAQwFADBHMQsw
+CQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEU
+MBIGA1UEAxMLR1RTIFJvb3QgUjEwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAw
+MDAwWjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZp
+Y2VzIExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjEwggIiMA0GCSqGSIb3DQEBAQUA
+A4ICDwAwggIKAoICAQC2EQKLHuOhd5s73L+UPreVp0A8of2C+X0yBoJx9vaMf/vo
+27xqLpeXo4xL+Sv2sfnOhB2x+cWX3u+58qPpvBKJXqeqUqv4IyfLpLGcY9vXmX7w
+Cl7raKb0xlpHDU0QM+NOsROjyBhsS+z8CZDfnWQpJSMHobTSPS5g4M/SCYe7zUjw
+TcLCeoiKu7rPWRnWr4+wB7CeMfGCwcDfLqZtbBkOtdh+JhpFAz2weaSUKK0Pfybl
+qAj+lug8aJRT7oM6iCsVlgmy4HqMLnXWnOunVmSPlk9orj2XwoSPwLxAwAtcvfaH
+szVsrBhQf4TgTM2S0yDpM7xSma8ytSmzJSq0SPly4cpk9+aCEI3oncKKiPo4Zor8
+Y/kB+Xj9e1x3+naH+uzfsQ55lVe0vSbv1gHR6xYKu44LtcXFilWr06zqkUspzBmk
+MiVOKvFlRNACzqrOSbTqn3yDsEB750Orp2yjj32JgfpMpf/VjsPOS+C12LOORc92
+wO1AK/1TD7Cn1TsNsYqiA94xrcx36m97PtbfkSIS5r762DL8EGMUUXLeXdYWk70p
+aDPvOmbsB4om3xPXV2V4J95eSRQAogB/mqghtqmxlbCluQ0WEdrHbEg8QOB+DVrN
+VjzRlwW5y0vtOUucxD/SVRNuJLDWcfr0wbrM7Rv1/oFB2ACYPTrIrnqYNxgFlQID
+AQABo0IwQDAOBgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4E
+FgQU5K8rJnEaK0gnhS9SZizv8IkTcT4wDQYJKoZIhvcNAQEMBQADggIBAJ+qQibb
+C5u+/x6Wki4+omVKapi6Ist9wTrYggoGxval3sBOh2Z5ofmmWJyq+bXmYOfg6LEe
+QkEzCzc9zolwFcq1JKjPa7XSQCGYzyI0zzvFIoTgxQ6KfF2I5DUkzps+GlQebtuy
+h6f88/qBVRRiClmpIgUxPoLW7ttXNLwzldMXG+gnoot7TiYaelpkttGsN/H9oPM4
+7HLwEXWdyzRSjeZ2axfG34arJ45JK3VmgRAhpuo+9K4l/3wV3s6MJT/KYnAK9y8J
+ZgfIPxz88NtFMN9iiMG1D53Dn0reWVlHxYciNuaCp+0KueIHoI17eko8cdLiA6Ef
+MgfdG+RCzgwARWGAtQsgWSl4vflVy2PFPEz0tv/bal8xa5meLMFrUKTX5hgUvYU/
+Z6tGn6D/Qqc6f1zLXbBwHSs09dR2CQzreExZBfMzQsNhFRAbd03OIozUhfJFfbdT
+6u9AWpQKXCBfTkBdYiJ23//OYb2MI3jSNwLgjt7RETeJ9r/tSQdirpLsQBqvFAnZ
+0E6yove+7u7Y/9waLd64NnHi/Hm3lCXRSHNboTXns5lndcEZOitHTtNCjv0xyBZm
+2tIMPNuzjsmhDYAPexZ3FL//2wmUspO8IFgV6dtxQ/PeEMMA3KgqlbbC1j+Qa3bb
+bP6MvPJwNQzcmRk13NfIRmPVNnGuV/u3gm3c
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD
+VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG
+A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw
+WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz
+IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi
+AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi
+QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR
+HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW
+BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D
+9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8
+p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD
+-----END CERTIFICATE-----
+)PEM";
+
+struct ApiRoute { const char *path; HTTPMethod method; void (*fn)(); bool internet; };   // internet: allowed from outside
+extern const ApiRoute ROUTES[];
+extern const int ROUTE_COUNT;
+
+enum { CL_IDLE, CL_ASK, CL_RUN, CL_DONE };                         // whose turn it is with the request below
+enum { CLOUD_OFF, CLOUD_WAITING, CLOUD_UP, CLOUD_BAD_KEY };
+std::atomic<int> clStage{CL_IDLE}, clState{CLOUD_OFF};
+std::atomic<uint32_t> clGen{0};                                    // bumped when the address or key changes
+String clPath, clBody, clOut;
+int  clMethod = 0, clCode = 0;
+bool clServing = false;                                            // loop() is answering the internet link
+String cloudUrl, cloudKey, cloudId;                                // only loop() uses these
+TaskHandle_t clTask = nullptr;
+
+// ---- one way to read a request and answer it, for the web server and the internet link alike
+void cors() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+void sendText(int code, const String &out) {
+  if (clServing) { clCode = code; clOut = out; return; }
+  cors();
+  server.send(code, "application/json", out);
+}
+
+void sendJson(int code, JsonDocument &doc) {
+  String out; serializeJson(doc, out);
+  sendText(code, out);
+}
+
+void sendError(int code, const String &msg) {
+  JsonDocument d; d["ok"] = false; d["error"] = msg;
+  sendJson(code, d);
+}
+
+bool readBody(JsonDocument &doc) {
+  if (clServing) return clBody.length() == 0 || !deserializeJson(doc, clBody);
+  if (!server.hasArg("plain")) return true;  // empty body is fine
+  return !deserializeJson(doc, server.arg("plain"));
+}
+
+// ?name=123 from the address, or fallback
+uint32_t queryNum(const char *name, uint32_t fallback) {
+  if (!clServing) return server.hasArg(name) ? strtoul(server.arg(name).c_str(), nullptr, 10) : fallback;
+  size_t n = strlen(name);
+  const char *q = strchr(clPath.c_str(), '?');
+  while (q) {
+    q++;
+    if (!strncmp(q, name, n) && q[n] == '=') return strtoul(q + n + 1, nullptr, 10);
+    q = strchr(q, '&');
+  }
+  return fallback;
+}
+
+void streamBegin() {
+  if (clServing) { clCode = 200; clOut = ""; return; }
+  cors();
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+}
+void streamPart(const String &part) { if (clServing) clOut += part; else server.sendContent(part); }
+void streamEnd() { if (!clServing) server.sendContent(""); }
+
+// Called from loop(): runs the waiting internet request with the same code as a home one.
+void cloudServe() {
+  int want = CL_ASK;
+  if (!clStage.compare_exchange_strong(want, CL_RUN)) return;
+  clOut = ""; clCode = 404;
+  if (clPath == "#cfg") {
+    clOut = cloudUrl + "\n" + cloudKey; clCode = 200;
+  } else {
+    const char *p = clPath.c_str();
+    size_t n = strcspn(p, "?");
+    clServing = true;
+    bool found = false;
+    for (int i = 0; i < ROUTE_COUNT && !found; i++) {
+      const ApiRoute &a = ROUTES[i];
+      if (a.internet && (int)a.method == clMethod && strlen(a.path) == n && !strncmp(a.path, p, n)) { found = true; a.fn(); }
+    }
+    if (!found) sendError(404, "not available over the internet");
+    clServing = false;
+  }
+  clStage.store(CL_DONE);
+}
+
+// ---- everything from here to cloudTask() runs in the network task
+WiFiClientSecure cwTls;
+HTTPClient cwHttp;
+String cwUrl, cwKey, cwOut, cwReplyId;
+int cwCode = 0, cwFails = 0;
+uint32_t cwGen = 0;
+
+// Hands a request to loop() and waits for the answer.
+bool cloudAsk(int method, const String &path, const String &body, String &out, int &code) {
+  clMethod = method; clPath = path; clBody = body;
+  clStage.store(CL_ASK);
+  unsigned long t0 = millis();
+  while (clStage.load() != CL_DONE) {
+    int ask = CL_ASK;
+    if (millis() - t0 > 8000UL && clStage.compare_exchange_strong(ask, CL_IDLE)) return false;   // not started: take it back
+    delay(5);
+  }
+  out = clOut; code = clCode; clOut = "";
+  clStage.store(CL_IDLE);
+  return true;
+}
+
+// One question to the server: hands over the last answer (or the present status) and waits up to ~20 s for
+// the next request. Returns how long to pause before the next one.
+unsigned long cloudStep() {
+  if (WiFi.status() != WL_CONNECTED) { cwTls.stop(); cwReplyId = ""; if (cwUrl.length()) clState.store(CLOUD_WAITING); return 1000; }
+  uint32_t gen = clGen.load();
+  if (cwGen != gen) {
+    String cfg; int code;
+    if (!cloudAsk(HTTP_GET, "#cfg", "", cfg, code)) return 1000;
+    int nl = cfg.indexOf('\n');
+    cwUrl = cfg.substring(0, nl); cwKey = cfg.substring(nl + 1);
+    cwGen = gen; cwReplyId = ""; cwFails = 0;
+    cwTls.stop();
+    clState.store(cwUrl.length() ? CLOUD_WAITING : CLOUD_OFF);
+  }
+  if (cwUrl.length() == 0) return 1000;
+  if (cwReplyId.length() == 0 && !cloudAsk(HTTP_GET, "/api/status", "", cwOut, cwCode)) return 1000;
+
+  cwTls.setCACert(CLOUD_ROOTS);
+  cwHttp.setReuse(true);                         // one secure connection for many questions
+  cwHttp.setConnectTimeout(8000);
+  cwHttp.setTimeout(30000);
+  if (!cwHttp.begin(cwTls, cwUrl + "/device/poll")) return 10000;
+  cwHttp.addHeader("Content-Type", "application/json");
+  cwHttp.addHeader("X-Key", cwKey);
+  cwHttp.addHeader("X-Device", CLOUD_NAME);
+  if (cwReplyId.length()) { cwHttp.addHeader("X-Reply-Id", cwReplyId); cwHttp.addHeader("X-Reply-Code", String(cwCode)); }
+  int code = cwHttp.POST(cwOut);
+  String next;
+  if (code == 200) next = cwHttp.getString();
+  cwHttp.end();
+
+  if (code != 200 && code != 204) {
+    cwTls.stop();
+    clState.store(code == 401 ? CLOUD_BAD_KEY : CLOUD_WAITING);
+    cwFails++;
+    if (cwReplyId.length() && cwFails == 1 && code < 0) return 200;   // the line dropped: hand the answer over once more
+    cwReplyId = "";
+    return code == 401 ? 60000UL : min(60000UL, 1000UL << min(cwFails, 6));
+  }
+  clState.store(CLOUD_UP);
+  cwFails = 0; cwReplyId = "";
+  if (code == 204) return 10;                    // nothing to do
+
+  JsonDocument d;
+  if (deserializeJson(d, next)) return 1000;
+  String path = d["path"] | "", body = d["body"] | "", method = d["method"] | "";
+  cwReplyId = d["rid"] | "";
+  uint32_t at = d["at"] | 0U, now = (uint32_t)time(nullptr);
+  bool post = method == "POST";
+  // A command that got stuck on the way must not start the pump later. Stopping is always fine.
+  if (post && path != "/api/pump/stop" && at > 0 && now > 1700000000UL && now > at + 15) {
+    cwOut = "{\"ok\":false,\"error\":\"This command arrived too late, so nothing was done.\"}"; cwCode = 408;
+  } else if (!cloudAsk(post ? HTTP_POST : HTTP_GET, path, body, cwOut, cwCode)) {
+    cwOut = "{\"ok\":false,\"error\":\"The board is busy, nothing was done.\"}"; cwCode = 503;
+  }
+  return 10;
+}
+
+void cloudTask(void *) { for (;;) delay(cloudStep()); }
+
+// ---- settings
+void startCloud() {
+  if (clTask == nullptr && cloudUrl.length()) xTaskCreatePinnedToCore(cloudTask, "cloud", 12288, nullptr, 1, &clTask, 0);
+}
+
+void loadCloud() {
+  cloudUrl = prefs.getString("clUrl", ""); cloudKey = prefs.getString("clKey", ""); cloudId = prefs.getString("clId", "");
+  clGen++;
+  startCloud();
+}
+
+void cloudToJson(JsonObject o) {
+  o["on"] = cloudUrl.length() > 0;
+  o["up"] = clState.load() == CLOUD_UP;
+  o["badKey"] = clState.load() == CLOUD_BAD_KEY;
+  o["id"] = cloudId;                             // which pairing this is; says nothing about the key itself
+}
+
+void handleGetCloud() { JsonDocument d; cloudToJson(d.to<JsonObject>()); d["url"] = cloudUrl; sendJson(200, d); }
+
+// {"url":"https://...","key":"64 hex digits","id":"..."}   an empty url switches the link off
+void handlePostCloud() {
+  JsonDocument b;
+  if (!readBody(b)) { sendError(400, "bad json"); return; }
+  String url = b["url"] | "", key = b["key"] | "", id = b["id"] | "";
+  if (url.length() && (!url.startsWith("https://") || url.length() > 120 || key.length() != 64 || id.length() > 16)) {
+    sendError(400, "bad server address or key"); return;
+  }
+  if (url.length() == 0) { key = ""; id = ""; }
+  cloudUrl = url; cloudKey = key; cloudId = id;
+  prefs.putString("clUrl", url); prefs.putString("clKey", key); prefs.putString("clId", id);
+  clGen++;
+  startCloud();
+  JsonDocument d; d["ok"] = true; sendJson(200, d);
+}
+
+// ======================= WHAT THE APP CAN ASK =======================
+// Same shape as the ground board's answers, so the app reads both the same way.
+void handleHello() {
+  JsonDocument d;
+  d["device"] = "tank-roof-sensor"; d["version"] = FW_VERSION; d["name"] = HOSTNAME;
+  sendJson(200, d);
+}
+
+float pctOf(const Probe &p, float emptyCm, float fullCm) {
+  if (p.state == ST_TOO_CLOSE) return 100;
+  if (p.state != ST_OK || p.distanceCm > emptyCm + 25) return -1;
+  float v = 100.0f * (emptyCm - p.distanceCm) / (emptyCm - fullCm);
+  return constrain(v, 0.0f, 100.0f);
+}
+
+// How fast tank 2 changes, from the remembered points: cm of water an hour, + = rising. NAN = not known yet.
+float tank2Rate() {
+  if (tank2.state != ST_OK) return NAN;
+  uint32_t now = clockSet ? (uint32_t)time(nullptr) : millis() / 1000;
+  for (int i = bufCount - 1; i >= 0; i--) {
+    uint32_t mid = buf[i].t + SLOT_S / 2;
+    if (mid > now) continue;
+    uint32_t age = now - mid;
+    if (age > 5400) break;
+    if (age >= 1500 && buf[i].mm2) return (buf[i].mm2 / 10.0f - tank2.distanceCm) * 3600.0f / age;
+  }
+  return NAN;
+}
+
+void handleStatus() {
+  uint32_t phone = queryNum("now", 0);
+  if (!clServing && !clockSet && phone > CLOCK_OK && time(nullptr) < (time_t)CLOCK_OK) {   // no internet, no ground board: take the phone's clock
+    struct timeval tv = { (time_t)phone, 0 };
+    settimeofday(&tv, nullptr);
+  }
+  JsonDocument d;
+  d["source"] = "roof";
+  d["sizesKnown"] = Z.known != 0;
+  d["groundOnline"] = groundOnline;
+  JsonObject l = d["level"].to<JsonObject>();
+  float p1 = pctOf(tank1, Z.e1, Z.f1);
+  bool ok1 = tank1.state == ST_OK && p1 >= 0;
+  probeToJson(l, tank1);
+  l["usable"] = ok1; l["percent"] = p1; l["waterCm"] = ok1 ? max(0.0f, Z.e1 - tank1.distanceCm) : -1.0f;
+  l["ageS"] = 0; l["online"] = true; l["sensorRssi"] = WiFi.RSSI();
+
+  JsonObject t = d["tank2"].to<JsonObject>();
+  float p2 = pctOf(tank2, Z.e2, Z.f2);
+  probeToJson(t, tank2);
+  t["enabled"] = Z.on2 != 0; t["present"] = true; t["online"] = true; t["usable"] = p2 >= 0; t["percent"] = p2; t["ageS"] = 0;
+  t["low"] = Z.on2 != 0 && p2 >= 0 && p2 <= Z.low;
+  float rate = tank2Rate();
+  if (!isnan(rate)) t["rateCmH"] = rate;
+  t["emptyCm"] = Z.e2; t["fullCm"] = Z.f2; t["diaCm"] = Z.d2; t["lowPct"] = Z.low;
+
+  JsonObject th = d["thresholds"].to<JsonObject>();
+  th["emptyCm"] = Z.e1; th["fullCm"] = Z.f1; th["startCm"] = Z.s1; th["stopCm"] = Z.p1;
+  d["time"] = clockSet ? (uint32_t)time(nullptr) : 0U;
+  d["uptimeS"] = millis() / 1000;
+  d["fw"] = FW_VERSION;
+  d["rssi"] = WiFi.RSSI();
+  cloudToJson(d["cloud"].to<JsonObject>());
+  sendJson(200, d);
+}
+
+// The last 12 hours, in the ground board's format. Flag 2 = nobody recorded what the pump did.
+void handleHistory() {
+  uint32_t since = queryNum("since", 0);
+  streamBegin();
+  String b; b.reserve(1400);
+  b = "{\"step\":" + String(SLOT_S) + ",\"now\":" + String((uint32_t)time(nullptr)) +
+      ",\"emptyCm\":" + String(Z.e1, 1) + ",\"fullCm\":" + String(Z.f1, 1) +
+      ",\"t2\":{\"enabled\":" + (Z.on2 ? "true" : "false") + ",\"emptyCm\":" + String(Z.e2, 1) + ",\"fullCm\":" + String(Z.f2, 1) +
+      ",\"diaCm\":" + String(Z.d2, 1) + "},\"points\":[";
+  bool first = true;
+  for (int i = 0; clockSet && i < bufCount; i++) {
+    if (buf[i].t < since || buf[i].t < CLOCK_OK) continue;
+    if (!first) b += ',';
+    first = false;
+    b += '['; b += String(buf[i].t); b += ','; b += String(buf[i].mm1); b += ",2,"; b += String(buf[i].mm2); b += ']';
+    if (b.length() > 1200) { streamPart(b); b = ""; }
+  }
+  b += "],\"events\":[],\"more\":false}";
+  streamPart(b);
+  streamEnd();
+}
+
+// ======================= NIGHT HOTSPOT =======================
+// When the home WiFi has been gone for a minute, the board opens its own network so the app can still read the
+// levels at http://192.168.4.1. It closes as soon as the home WiFi is back. The password is made up by this
+// board on its first start; the app fetches it over the home WiFi, so nobody has to type it.
+const unsigned long AP_AFTER_MS = 60000;
+String apName, apPass;
+bool apOn = false;
+unsigned long wifiGoneMs = 0, lastWifiTryMs = 0;
+
+void loadHotspot() {
+  char name[20];
+  snprintf(name, sizeof(name), "AquaTank-%04X", (unsigned)((ESP.getEfuseMac() >> 32) & 0xFFFF));
+  apName = name;
+  apPass = prefs.getString("apPass", "");
+  if (apPass.length() >= 8) return;
+  const char *abc = "abcdefghjkmnpqrstuvwxyz23456789";   // no look-alikes, in case it has to be typed
+  apPass = "";
+  for (int i = 0; i < 12; i++) apPass += abc[esp_random() % 31];
+  prefs.putString("apPass", apPass);
+}
+
+void handleAp() {
+  JsonDocument d;
+  d["ssid"] = apName; d["pass"] = apPass; d["on"] = apOn;
+  sendJson(200, d);
+}
+
+void wifiTick() {
+  unsigned long now = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiGoneMs = 0;
+    if (apOn) {
+      apOn = false;
+      WiFi.softAPdisconnect(true);
+      WiFi.mode(WIFI_STA);
+      WiFi.setAutoReconnect(true);
+      Serial.println("Home WiFi is back - hotspot closed");
+    }
+    return;
+  }
+  if (wifiGoneMs == 0) { wifiGoneMs = now ? now : 1; lastWifiTryMs = now; }
+  if (!apOn && now - wifiGoneMs > AP_AFTER_MS) {
+    WiFi.setAutoReconnect(false);                // looking for the home WiFi non-stop would keep kicking phones out
+    WiFi.mode(WIFI_AP_STA);
+    apOn = WiFi.softAP(apName.c_str(), apPass.c_str());
+    lastWifiTryMs = now;
+    Serial.printf("Home WiFi is gone - hotspot %s %s\n", apName.c_str(), apOn ? "open" : "failed");
+    if (!apOn) wifiGoneMs = now ? now : 1;       // try again in a minute
+    return;
+  }
+  // Each try interrupts the hotspot for a moment, so be patient while a phone is on it.
+  unsigned long every = !apOn ? 10000UL : (WiFi.softAPgetStationNum() > 0 ? 300000UL : 120000UL);
+  if (now - lastWifiTryMs > every) {
+    lastWifiTryMs = now;
+    if (apOn) WiFi.begin(WIFI_SSID, WIFI_PASS); else WiFi.reconnect();
+  }
+}
+
 // ======================= DEBUG PAGE =======================
 void handleApi() {
   String body; buildJson(body);
@@ -442,9 +926,23 @@ void handleRoot() {
           "<br>Last send: " + lastSendResult +
           "<br>Remembered points: " + String(bufCount) + " of " + String(BUF_MAX) +
           (needBackfill ? " (sending)" : "") +
-          "<br>Clock: " + (clockSet ? "set" : "waiting") + "</p>";
+          "<br>Clock: " + (clockSet ? "set" : "waiting") +
+          "<br>Tank sizes: " + (Z.known ? "from the ground board" : "defaults, ground board not heard yet") +
+          "<br>Internet link: " + (cloudUrl.length() == 0 ? "off" : clState.load() == CLOUD_UP ? "up" : clState.load() == CLOUD_BAD_KEY ? "wrong key" : "connecting") +
+          "<br>Hotspot: " + apName + (apOn ? " (open)" : " (closed)") + "</p>";
   server.send(200, "text/html", html);
 }
+
+// true = also over the internet link
+const ApiRoute ROUTES[] = {
+  { "/api/hello",   HTTP_GET,  handleHello,     true  },
+  { "/api/status",  HTTP_GET,  handleStatus,    true  },
+  { "/api/history", HTTP_GET,  handleHistory,   true  },
+  { "/api/cloud",   HTTP_GET,  handleGetCloud,  false },
+  { "/api/cloud",   HTTP_POST, handlePostCloud, false },
+  { "/api/ap",      HTTP_GET,  handleAp,        false },
+};
+const int ROUTE_COUNT = sizeof(ROUTES) / sizeof(ROUTES[0]);
 
 // ======================= SETUP / LOOP =======================
 void connectWifi() {
@@ -469,19 +967,25 @@ void setup() {
   setupProbe(tank1, TRIG1_PIN, ECHO1_PIN, CAL1_SCALE, CAL1_OFFSET);
   setupProbe(tank2, TRIG2_PIN, ECHO2_PIN, CAL2_SCALE, CAL2_OFFSET);
   loadBuffer();
+  prefs.begin("roof", false);
+  loadSizes();
 
   connectWifi();
+  loadHotspot();                               // after WiFi: only then is the random generator truly random
   configTime(19800, 0, "pool.ntp.org", "time.google.com");   // IST = UTC+5:30
   MDNS.begin(HOSTNAME);
   findController();
 
   server.on("/", handleRoot);
   server.on("/api", handleApi);
+  for (int i = 0; i < ROUTE_COUNT; i++) server.on(ROUTES[i].path, ROUTES[i].method, ROUTES[i].fn);
   server.begin();
+  loadCloud();
 }
 
 void loop() {
   server.handleClient();
+  cloudServe();
   serviceSensors();
   bufferTick();
 
@@ -496,9 +1000,5 @@ void loop() {
   // Ground board away: keep a copy in flash every 30 minutes.
   if (!groundOnline && millis() - lastBufSaveMs >= 1800000UL) { lastBufSaveMs = millis(); saveBuffer(); }
 
-  static unsigned long lastWifi = 0;
-  if (millis() - lastWifi > 10000) {
-    lastWifi = millis();
-    if (WiFi.status() != WL_CONNECTED) { Serial.println("WiFi lost - reconnecting"); WiFi.reconnect(); }
-  }
+  wifiTick();
 }

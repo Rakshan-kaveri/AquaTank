@@ -1,5 +1,6 @@
 package com.rakshan.aquatank.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -13,6 +14,12 @@ import kotlin.random.Random
 
 /** An error the controller explained (e.g. "Pump is already running"). */
 class ControllerError(message: String) : IOException(message)
+
+/** The internet server works, but the board isn't connected to it (no power, or no Wi-Fi). */
+class BoardOffline : IOException("The board isn't connected to the internet server")
+
+/** The board or server got the command but no answer came back in time. */
+class NoReply(message: String) : IOException(message)
 
 interface PumpDevice {
     suspend fun status(): DeviceStatus
@@ -35,7 +42,9 @@ interface PumpDevice {
 class NoHistoryError : Exception("The controller keeps no level history yet. Flash ground firmware 1.4 to record it.")
 
 /**
- * Talks to the ground-floor ESP32 (pump_controller_ground.ino) on the home LAN.
+ * Talks to the ground-floor ESP32 (pump_controller_ground.ino): straight to it, or through the internet
+ * server when a [key] is given ([address] is then https://server/d/ground). The roof ESP32 answers
+ * hello, status and history in the same way, so this class reads that board too.
  *
  *   GET  /api/status            live level, pump and alarm state
  *   POST /api/pump/start        {"force":false} -> 200, or 409 {"needConfirm":"full|near|nosensor",...}
@@ -46,7 +55,7 @@ class NoHistoryError : Exception("The controller keeps no level history yet. Fla
  *   POST /api/pump/assume       {"on":true}  (fix the app's idea of the pump state, presses nothing)
  *   POST /api/alarm/clear, POST /api/servo/test-off, GET /api/log, GET /api/hello
  */
-class HttpPumpDevice(ip: String) : PumpDevice {
+class HttpPumpDevice(address: String, private val key: String? = null) : PumpDevice {
 
     /**
      * How requests leave the phone. [network] pins them to one network (the home Wi-Fi) so they
@@ -57,9 +66,9 @@ class HttpPumpDevice(ip: String) : PumpDevice {
 
     @Volatile var transport: Transport = Transport()
 
-    val host: String = Ipv4.host(ip)
+    val host: String = Ipv4.host(address)
 
-    private val base: String = ip.trim().trimEnd('/').let {
+    private val base: String = address.trim().trimEnd('/').let {
         if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
     }
 
@@ -67,6 +76,15 @@ class HttpPumpDevice(ip: String) : PumpDevice {
         val json: JSONObject get() = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
         val ok: Boolean get() = code in 200..299
         fun errorText(): String = json.optString("error", "").ifBlank { "HTTP $code" }
+    }
+
+    /** What went wrong, in terms the rest of the app understands. */
+    private fun problem(r: Reply): IOException = when {
+        key != null && r.code == 401 -> ControllerError("The internet server doesn't accept this pairing code")
+        key != null && r.code == 503 && r.json.optString("error") == "offline" -> BoardOffline()
+        key != null && r.code == 504 -> NoReply(r.errorText())
+        key != null && r.code == 502 -> NoReply("The internet server isn't running properly")
+        else -> ControllerError(r.errorText())
     }
 
     private fun open(url: URL, net: Network?): HttpURLConnection =
@@ -78,8 +96,10 @@ class HttpPumpDevice(ip: String) : PumpDevice {
         readTimeout = t.readMs
         useCaches = false
         instanceFollowRedirects = false
-        // Never reuse a pooled socket: after a network switch it can hang until the timeout.
-        setRequestProperty("Connection", "close")
+        // Never reuse a pooled socket at home: after a network switch it can hang until the timeout.
+        // Only status polls through the server keep theirs, which saves a secure handshake every few seconds.
+        if (key == null || method == "POST") setRequestProperty("Connection", "close")
+        if (key != null) setRequestProperty("X-Key", key)
         if (method == "POST") {
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
@@ -93,7 +113,7 @@ class HttpPumpDevice(ip: String) : PumpDevice {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             return Reply(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
         } finally {
-            conn.disconnect()
+            if (key == null || method == "POST") conn.disconnect()
         }
     }
 
@@ -124,25 +144,37 @@ class HttpPumpDevice(ip: String) : PumpDevice {
         r.ok && r.json.optString("device") == CONTROLLER_ID
     }.getOrDefault(false)
 
-    /** Like [hello] but tells "nothing answered" apart from "something else answered". */
-    suspend fun probe(t: Transport = transport): Probe = try {
+    /** Like [hello] but says what went wrong. [expect] = the board that should be there. */
+    suspend fun probe(t: Transport = transport, expect: String = CONTROLLER_ID): Probe = try {
         val r = call("/api/hello", t = t)
-        if (r.ok && r.json.optString("device") == CONTROLLER_ID) Probe.CONTROLLER else Probe.OTHER_DEVICE
+        when {
+            r.ok && r.json.optString("device") == expect -> Probe.OK
+            key == null -> Probe.OTHER_DEVICE
+            r.code == 401 -> Probe.BAD_KEY
+            r.code == 503 || r.code == 504 -> if (r.json.has("error")) Probe.BOARD_OFF else Probe.NO_ANSWER
+            else -> Probe.NO_ANSWER
+        }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Probe.NO_ANSWER
     }
 
-    enum class Probe { CONTROLLER, OTHER_DEVICE, NO_ANSWER }
+    /** BOARD_OFF and BAD_KEY only happen through the internet server. */
+    enum class Probe { OK, OTHER_DEVICE, NO_ANSWER, BOARD_OFF, BAD_KEY;
+        val works: Boolean get() = this == OK
+    }
 
     private suspend fun post(path: String, body: JSONObject = JSONObject()): Reply {
         val r = call(path, "POST", body.toString())
-        if (!r.ok) throw ControllerError(r.errorText())
+        if (!r.ok) throw problem(r)
         return r
     }
 
     override suspend fun status(): DeviceStatus {
-        val r = call("/api/status")
-        if (!r.ok) throw ControllerError(r.errorText())
+        // the roof board takes the phone's clock if it has none (restarted at night without internet)
+        val r = call("/api/status?now=${System.currentTimeMillis() / 1000}")
+        if (!r.ok) throw problem(r)
         return JsonCodec.statusFromJson(r.json)
     }
 
@@ -153,7 +185,7 @@ class HttpPumpDevice(ip: String) : PumpDevice {
         if (r.code == 409 && need.isNotBlank()) {
             return StartResult.NeedConfirm(need, r.json.optString("message", ""), r.json.optInt("maxMinutes", 5))
         }
-        throw ControllerError(r.errorText())
+        throw problem(r)
     }
 
     override suspend fun stop() { post("/api/pump/stop") }
@@ -162,13 +194,13 @@ class HttpPumpDevice(ip: String) : PumpDevice {
 
     override suspend fun getConfig(): ControllerConfig {
         val r = call("/api/settings")
-        if (!r.ok) throw ControllerError(r.errorText())
+        if (!r.ok) throw problem(r)
         return JsonCodec.configFromJson(r.json)
     }
 
     override suspend fun saveConfig(config: ControllerConfig): ControllerConfig {
         val r = call("/api/settings", "POST", JsonCodec.configToJson(config))
-        if (!r.ok) throw ControllerError(r.errorText())
+        if (!r.ok) throw problem(r)
         return r.json.optJSONObject("settings")?.let { JsonCodec.configFromJson(it) } ?: config
     }
 
@@ -188,20 +220,68 @@ class HttpPumpDevice(ip: String) : PumpDevice {
 
     override suspend fun controllerLog(): List<ControllerLogEntry> {
         val r = call("/api/log")
-        if (!r.ok) throw ControllerError(r.errorText())
+        if (!r.ok) throw problem(r)
         return JsonCodec.logFromJson(r.json)
     }
 
     override suspend fun history(sinceS: Long): LevelHistory {
         // a full week is ~40 KB: give slow (remote) links a little more time
         val t = transport.copy(readMs = maxOf(transport.readMs, 10000))
-        val r = call("/api/history?since=$sinceS", t = t)
-        if (r.code == 404) throw NoHistoryError()
-        if (!r.ok) throw ControllerError(r.errorText())
-        return LevelHistory.fromJson(r.json)
+        suspend fun piece(since: Long): JSONObject {
+            val r = call("/api/history?since=$since", t = t)
+            if (r.code == 404) throw NoHistoryError()
+            if (!r.ok) throw problem(r)
+            return r.json
+        }
+        var j = piece(sinceS)
+        var all = LevelHistory.fromJson(j)
+        // through the internet server a long history comes in pieces
+        var left = 12
+        while (j.optBoolean("more", false) && all.points.isNotEmpty() && left-- > 0) {
+            val from = all.points.last().t + 1
+            j = piece(from)
+            val next = LevelHistory.fromJson(j)
+            all = all.copy(points = all.points + next.points)
+        }
+        return all
+    }
+
+    // ---- set-up things the boards only answer on the home network
+
+    /** Name and password of the roof board's hotspot. */
+    suspend fun hotspot(): Pair<String, String> {
+        val r = call("/api/ap")
+        if (!r.ok) throw problem(r)
+        return r.json.optString("ssid", "") to r.json.optString("pass", "")
+    }
+
+    /** Which server pairing this board has. */
+    suspend fun cloudId(): String {
+        val r = call("/api/cloud")
+        if (!r.ok) throw problem(r)
+        return r.json.optString("id", "")
+    }
+
+    /** Gives the board its server and key; null switches its internet link off. */
+    suspend fun setCloud(p: Pairing?) {
+        post("/api/cloud", JSONObject().put("url", p?.url ?: "").put("key", p?.deviceKey ?: "").put("id", p?.id ?: ""))
     }
 
     companion object {
+        /** Asks the server itself: true = up and the code is right, false = wrong code, null = no answer. */
+        suspend fun pingServer(p: Pairing): Boolean? = runCatching {
+            val r = HttpPumpDevice(p.url, p.appKey).call("/app/ping", t = Transport(null, 8000, 8000))
+            when { r.ok && r.json.optString("service") == "aquatank-relay" -> true; r.code == 401 -> false; else -> null }
+        }.getOrNull()
+
+        /** The freshest reading the server still has, with its age in seconds. For when both boards are offline. */
+        suspend fun lastKnown(p: Pairing): Pair<DeviceStatus, Long>? = Board.entries.mapNotNull { b ->
+            runCatching {
+                val r = HttpPumpDevice("${p.url}/d/${b.path}", p.appKey).call("/last", t = Transport(null, 6000, 8000))
+                if (!r.ok) null else JsonCodec.statusFromJson(r.json.getJSONObject("status")) to r.json.getLong("ageS")
+            }.getOrNull()
+        }.minByOrNull { it.second }
+
         const val CONTROLLER_ID = "tank-pump-controller"
 
         /** Quick check used by the search: is there an AquaTank controller at [ip]? */

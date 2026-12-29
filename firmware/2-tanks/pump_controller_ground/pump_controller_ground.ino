@@ -9,6 +9,7 @@
     - Serves the REST API that the Android app talks to
     - Shows a second tank too (level only: nothing here ever switches a pump because of tank 2)
     - Takes the readings the roof board remembered while this board was switched off
+    - Optional: can be reached from anywhere through your own small server (Tailscale and home WiFi still work)
 
   Setup: copy secrets.example.h to secrets.h in this folder and put your WiFi name/password in it.
 
@@ -46,6 +47,9 @@
 #include <time.h>
 #include <sys/time.h>
 #include <initializer_list>
+#include <atomic>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 
 // ======================= WIFI =======================
 // Your WiFi name/password live in secrets.h (not in git). Copy secrets.example.h -> secrets.h and fill it in.
@@ -55,7 +59,8 @@ const char *WIFI_PASS = SECRET_WIFI_PASS;
 const char *HOSTNAME  = "tankpump";        // the sensor board finds this board by this name
 // Tip: reserve a fixed IP for this board in your router (Static DHCP / address reservation),
 // e.g. 192.168.1.200, and put the same address in the sensor board's secrets.h.
-const char *FW_VERSION = "2.0.0";
+const char *FW_VERSION = "2.1.0";
+const char *CLOUD_NAME = "ground";
 
 // ======================= PINS =======================
 const int SERVO_ON_PIN  = 18;   // same pins as your old AquaTank firmware
@@ -919,16 +924,138 @@ String applySettings(JsonObject o) {
 }
 
 // ======================= HTTP =======================
+// ======================= INTERNET LINK (optional) =======================
+// Lets the app reach this board from anywhere through your own small server (see server/ in the repo).
+// The board always calls out and waits for work, so the router needs no open port. The address and key
+// come from the app (Settings -> Connection), so there is nothing to fill in here.
+// This whole section is the same in both sketches.
+//
+// The network part runs in its own task on the other core, because a secure connection can take seconds.
+// It never touches the pump or the readings: it leaves the request in clPath/clBody, and loop() answers it.
+
+// Root certificates of Let's Encrypt (ISRG) and Google Trust Services, so the board only talks to the real server
+const char CLOUD_ROOTS[] = R"PEM(
+-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw
+CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg
+R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00
+MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT
+ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw
+EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW
++1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9
+ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T
+AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI
+zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW
+tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
+/q4AaOeMSQ+2b1tbFfLn
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIFVzCCAz+gAwIBAgINAgPlk28xsBNJiGuiFzANBgkqhkiG9w0BAQwFADBHMQsw
+CQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEU
+MBIGA1UEAxMLR1RTIFJvb3QgUjEwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAw
+MDAwWjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZp
+Y2VzIExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjEwggIiMA0GCSqGSIb3DQEBAQUA
+A4ICDwAwggIKAoICAQC2EQKLHuOhd5s73L+UPreVp0A8of2C+X0yBoJx9vaMf/vo
+27xqLpeXo4xL+Sv2sfnOhB2x+cWX3u+58qPpvBKJXqeqUqv4IyfLpLGcY9vXmX7w
+Cl7raKb0xlpHDU0QM+NOsROjyBhsS+z8CZDfnWQpJSMHobTSPS5g4M/SCYe7zUjw
+TcLCeoiKu7rPWRnWr4+wB7CeMfGCwcDfLqZtbBkOtdh+JhpFAz2weaSUKK0Pfybl
+qAj+lug8aJRT7oM6iCsVlgmy4HqMLnXWnOunVmSPlk9orj2XwoSPwLxAwAtcvfaH
+szVsrBhQf4TgTM2S0yDpM7xSma8ytSmzJSq0SPly4cpk9+aCEI3oncKKiPo4Zor8
+Y/kB+Xj9e1x3+naH+uzfsQ55lVe0vSbv1gHR6xYKu44LtcXFilWr06zqkUspzBmk
+MiVOKvFlRNACzqrOSbTqn3yDsEB750Orp2yjj32JgfpMpf/VjsPOS+C12LOORc92
+wO1AK/1TD7Cn1TsNsYqiA94xrcx36m97PtbfkSIS5r762DL8EGMUUXLeXdYWk70p
+aDPvOmbsB4om3xPXV2V4J95eSRQAogB/mqghtqmxlbCluQ0WEdrHbEg8QOB+DVrN
+VjzRlwW5y0vtOUucxD/SVRNuJLDWcfr0wbrM7Rv1/oFB2ACYPTrIrnqYNxgFlQID
+AQABo0IwQDAOBgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4E
+FgQU5K8rJnEaK0gnhS9SZizv8IkTcT4wDQYJKoZIhvcNAQEMBQADggIBAJ+qQibb
+C5u+/x6Wki4+omVKapi6Ist9wTrYggoGxval3sBOh2Z5ofmmWJyq+bXmYOfg6LEe
+QkEzCzc9zolwFcq1JKjPa7XSQCGYzyI0zzvFIoTgxQ6KfF2I5DUkzps+GlQebtuy
+h6f88/qBVRRiClmpIgUxPoLW7ttXNLwzldMXG+gnoot7TiYaelpkttGsN/H9oPM4
+7HLwEXWdyzRSjeZ2axfG34arJ45JK3VmgRAhpuo+9K4l/3wV3s6MJT/KYnAK9y8J
+ZgfIPxz88NtFMN9iiMG1D53Dn0reWVlHxYciNuaCp+0KueIHoI17eko8cdLiA6Ef
+MgfdG+RCzgwARWGAtQsgWSl4vflVy2PFPEz0tv/bal8xa5meLMFrUKTX5hgUvYU/
+Z6tGn6D/Qqc6f1zLXbBwHSs09dR2CQzreExZBfMzQsNhFRAbd03OIozUhfJFfbdT
+6u9AWpQKXCBfTkBdYiJ23//OYb2MI3jSNwLgjt7RETeJ9r/tSQdirpLsQBqvFAnZ
+0E6yove+7u7Y/9waLd64NnHi/Hm3lCXRSHNboTXns5lndcEZOitHTtNCjv0xyBZm
+2tIMPNuzjsmhDYAPexZ3FL//2wmUspO8IFgV6dtxQ/PeEMMA3KgqlbbC1j+Qa3bb
+bP6MvPJwNQzcmRk13NfIRmPVNnGuV/u3gm3c
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD
+VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG
+A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw
+WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz
+IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi
+AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi
+QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR
+HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW
+BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D
+9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8
+p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD
+-----END CERTIFICATE-----
+)PEM";
+
+struct ApiRoute { const char *path; HTTPMethod method; void (*fn)(); bool internet; };   // internet: allowed from outside
+extern const ApiRoute ROUTES[];
+extern const int ROUTE_COUNT;
+
+enum { CL_IDLE, CL_ASK, CL_RUN, CL_DONE };                         // whose turn it is with the request below
+enum { CLOUD_OFF, CLOUD_WAITING, CLOUD_UP, CLOUD_BAD_KEY };
+std::atomic<int> clStage{CL_IDLE}, clState{CLOUD_OFF};
+std::atomic<uint32_t> clGen{0};                                    // bumped when the address or key changes
+String clPath, clBody, clOut;
+int  clMethod = 0, clCode = 0;
+bool clServing = false;                                            // loop() is answering the internet link
+String cloudUrl, cloudKey, cloudId;                                // only loop() uses these
+TaskHandle_t clTask = nullptr;
+
+// ---- one way to read a request and answer it, for the web server and the internet link alike
 void cors() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
 }
 
-void sendJson(int code, JsonDocument &doc) {
-  String out; serializeJson(doc, out);
+void sendText(int code, const String &out) {
+  if (clServing) { clCode = code; clOut = out; return; }
   cors();
   server.send(code, "application/json", out);
+}
+
+void sendJson(int code, JsonDocument &doc) {
+  String out; serializeJson(doc, out);
+  sendText(code, out);
 }
 
 void sendError(int code, const String &msg) {
@@ -937,8 +1064,171 @@ void sendError(int code, const String &msg) {
 }
 
 bool readBody(JsonDocument &doc) {
+  if (clServing) return clBody.length() == 0 || !deserializeJson(doc, clBody);
   if (!server.hasArg("plain")) return true;  // empty body is fine
   return !deserializeJson(doc, server.arg("plain"));
+}
+
+// ?name=123 from the address, or fallback
+uint32_t queryNum(const char *name, uint32_t fallback) {
+  if (!clServing) return server.hasArg(name) ? strtoul(server.arg(name).c_str(), nullptr, 10) : fallback;
+  size_t n = strlen(name);
+  const char *q = strchr(clPath.c_str(), '?');
+  while (q) {
+    q++;
+    if (!strncmp(q, name, n) && q[n] == '=') return strtoul(q + n + 1, nullptr, 10);
+    q = strchr(q, '&');
+  }
+  return fallback;
+}
+
+void streamBegin() {
+  if (clServing) { clCode = 200; clOut = ""; return; }
+  cors();
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+}
+void streamPart(const String &part) { if (clServing) clOut += part; else server.sendContent(part); }
+void streamEnd() { if (!clServing) server.sendContent(""); }
+
+// Called from loop(): runs the waiting internet request with the same code as a home one.
+void cloudServe() {
+  int want = CL_ASK;
+  if (!clStage.compare_exchange_strong(want, CL_RUN)) return;
+  clOut = ""; clCode = 404;
+  if (clPath == "#cfg") {
+    clOut = cloudUrl + "\n" + cloudKey; clCode = 200;
+  } else {
+    const char *p = clPath.c_str();
+    size_t n = strcspn(p, "?");
+    clServing = true;
+    bool found = false;
+    for (int i = 0; i < ROUTE_COUNT && !found; i++) {
+      const ApiRoute &a = ROUTES[i];
+      if (a.internet && (int)a.method == clMethod && strlen(a.path) == n && !strncmp(a.path, p, n)) { found = true; a.fn(); }
+    }
+    if (!found) sendError(404, "not available over the internet");
+    clServing = false;
+  }
+  clStage.store(CL_DONE);
+}
+
+// ---- everything from here to cloudTask() runs in the network task
+WiFiClientSecure cwTls;
+HTTPClient cwHttp;
+String cwUrl, cwKey, cwOut, cwReplyId;
+int cwCode = 0, cwFails = 0;
+uint32_t cwGen = 0;
+
+// Hands a request to loop() and waits for the answer.
+bool cloudAsk(int method, const String &path, const String &body, String &out, int &code) {
+  clMethod = method; clPath = path; clBody = body;
+  clStage.store(CL_ASK);
+  unsigned long t0 = millis();
+  while (clStage.load() != CL_DONE) {
+    int ask = CL_ASK;
+    if (millis() - t0 > 8000UL && clStage.compare_exchange_strong(ask, CL_IDLE)) return false;   // not started: take it back
+    delay(5);
+  }
+  out = clOut; code = clCode; clOut = "";
+  clStage.store(CL_IDLE);
+  return true;
+}
+
+// One question to the server: hands over the last answer (or the present status) and waits up to ~20 s for
+// the next request. Returns how long to pause before the next one.
+unsigned long cloudStep() {
+  if (WiFi.status() != WL_CONNECTED) { cwTls.stop(); cwReplyId = ""; if (cwUrl.length()) clState.store(CLOUD_WAITING); return 1000; }
+  uint32_t gen = clGen.load();
+  if (cwGen != gen) {
+    String cfg; int code;
+    if (!cloudAsk(HTTP_GET, "#cfg", "", cfg, code)) return 1000;
+    int nl = cfg.indexOf('\n');
+    cwUrl = cfg.substring(0, nl); cwKey = cfg.substring(nl + 1);
+    cwGen = gen; cwReplyId = ""; cwFails = 0;
+    cwTls.stop();
+    clState.store(cwUrl.length() ? CLOUD_WAITING : CLOUD_OFF);
+  }
+  if (cwUrl.length() == 0) return 1000;
+  if (cwReplyId.length() == 0 && !cloudAsk(HTTP_GET, "/api/status", "", cwOut, cwCode)) return 1000;
+
+  cwTls.setCACert(CLOUD_ROOTS);
+  cwHttp.setReuse(true);                         // one secure connection for many questions
+  cwHttp.setConnectTimeout(8000);
+  cwHttp.setTimeout(30000);
+  if (!cwHttp.begin(cwTls, cwUrl + "/device/poll")) return 10000;
+  cwHttp.addHeader("Content-Type", "application/json");
+  cwHttp.addHeader("X-Key", cwKey);
+  cwHttp.addHeader("X-Device", CLOUD_NAME);
+  if (cwReplyId.length()) { cwHttp.addHeader("X-Reply-Id", cwReplyId); cwHttp.addHeader("X-Reply-Code", String(cwCode)); }
+  int code = cwHttp.POST(cwOut);
+  String next;
+  if (code == 200) next = cwHttp.getString();
+  cwHttp.end();
+
+  if (code != 200 && code != 204) {
+    cwTls.stop();
+    clState.store(code == 401 ? CLOUD_BAD_KEY : CLOUD_WAITING);
+    cwFails++;
+    if (cwReplyId.length() && cwFails == 1 && code < 0) return 200;   // the line dropped: hand the answer over once more
+    cwReplyId = "";
+    return code == 401 ? 60000UL : min(60000UL, 1000UL << min(cwFails, 6));
+  }
+  clState.store(CLOUD_UP);
+  cwFails = 0; cwReplyId = "";
+  if (code == 204) return 10;                    // nothing to do
+
+  JsonDocument d;
+  if (deserializeJson(d, next)) return 1000;
+  String path = d["path"] | "", body = d["body"] | "", method = d["method"] | "";
+  cwReplyId = d["rid"] | "";
+  uint32_t at = d["at"] | 0U, now = (uint32_t)time(nullptr);
+  bool post = method == "POST";
+  // A command that got stuck on the way must not start the pump later. Stopping is always fine.
+  if (post && path != "/api/pump/stop" && at > 0 && now > 1700000000UL && now > at + 15) {
+    cwOut = "{\"ok\":false,\"error\":\"This command arrived too late, so nothing was done.\"}"; cwCode = 408;
+  } else if (!cloudAsk(post ? HTTP_POST : HTTP_GET, path, body, cwOut, cwCode)) {
+    cwOut = "{\"ok\":false,\"error\":\"The board is busy, nothing was done.\"}"; cwCode = 503;
+  }
+  return 10;
+}
+
+void cloudTask(void *) { for (;;) delay(cloudStep()); }
+
+// ---- settings
+void startCloud() {
+  if (clTask == nullptr && cloudUrl.length()) xTaskCreatePinnedToCore(cloudTask, "cloud", 12288, nullptr, 1, &clTask, 0);
+}
+
+void loadCloud() {
+  cloudUrl = prefs.getString("clUrl", ""); cloudKey = prefs.getString("clKey", ""); cloudId = prefs.getString("clId", "");
+  clGen++;
+  startCloud();
+}
+
+void cloudToJson(JsonObject o) {
+  o["on"] = cloudUrl.length() > 0;
+  o["up"] = clState.load() == CLOUD_UP;
+  o["badKey"] = clState.load() == CLOUD_BAD_KEY;
+  o["id"] = cloudId;                             // which pairing this is; says nothing about the key itself
+}
+
+void handleGetCloud() { JsonDocument d; cloudToJson(d.to<JsonObject>()); d["url"] = cloudUrl; sendJson(200, d); }
+
+// {"url":"https://...","key":"64 hex digits","id":"..."}   an empty url switches the link off
+void handlePostCloud() {
+  JsonDocument b;
+  if (!readBody(b)) { sendError(400, "bad json"); return; }
+  String url = b["url"] | "", key = b["key"] | "", id = b["id"] | "";
+  if (url.length() && (!url.startsWith("https://") || url.length() > 120 || key.length() != 64 || id.length() > 16)) {
+    sendError(400, "bad server address or key"); return;
+  }
+  if (url.length() == 0) { key = ""; id = ""; }
+  cloudUrl = url; cloudKey = key; cloudId = id;
+  prefs.putString("clUrl", url); prefs.putString("clKey", key); prefs.putString("clId", id);
+  clGen++;
+  startCloud();
+  JsonDocument d; d["ok"] = true; sendJson(200, d);
 }
 
 void handleHello() {
@@ -946,6 +1236,8 @@ void handleHello() {
   d["device"] = "tank-pump-controller"; d["version"] = FW_VERSION; d["name"] = HOSTNAME;
   sendJson(200, d);
 }
+
+String roofIp;
 
 void handleStatus() {
   JsonDocument d;
@@ -1006,6 +1298,8 @@ void handleStatus() {
   d["fw"] = FW_VERSION;
   d["filledAt"] = (long)filledAt;                // last time the roof board filled a gap
   d["rssi"] = WiFi.RSSI();
+  d["roofIp"] = roofIp;                          // so the app can ask the roof board itself when this one is off
+  cloudToJson(d["cloud"].to<JsonObject>());
   JsonObject th = d["thresholds"].to<JsonObject>();
   th["emptyCm"] = S.emptyCm; th["fullCm"] = S.fullCm; th["startCm"] = S.startCm;
   th["stopCm"] = S.stopCm; th["nearCm"] = S.nearCm; th["overrideMaxMin"] = S.overrideMaxMin;
@@ -1021,6 +1315,7 @@ void handleSensorPost() {
   sensGood = b["good"] | 0;
   sensRssi = b["rssi"] | 0;
   sensLastMs = millis();
+  roofIp = server.client().remoteIP().toString();
   if (!everHeardSensor) addLog("Sensor node connected");
   everHeardSensor = true;
   if (sensState == "ok") { sensLastOkMs = millis(); lastOkDist = sensDist; }
@@ -1043,6 +1338,10 @@ void handleSensorPost() {
   JsonDocument d; d["ok"] = true;
   d["boot"] = bootId;
   d["time"] = clockValid() ? (uint32_t)time(nullptr) : 0U;
+  // The roof board keeps a copy of the tank sizes, so it can show levels by itself while this board is off.
+  JsonObject c = d["cfg"].to<JsonObject>();
+  c["e1"] = S.emptyCm; c["f1"] = S.fullCm; c["s1"] = S.startCm; c["p1"] = S.stopCm; c["on2"] = TK2.enabled;
+  c["e2"] = TK2.emptyCm; c["f2"] = TK2.fullCm; c["d2"] = TK2.diaCm; c["low"] = TK2.lowPct;
   sendJson(200, d);
 }
 
@@ -1343,10 +1642,10 @@ void loadHistory() {
 // GET /api/history?since=<epoch>  ->  {"step":300,"now":..,"points":[[t,distMm,flags,dist2Mm],..],"events":[[t,on,src],..]}
 // Streamed in pieces so a full week never needs one big block of memory.
 void handleHistory() {
-  uint32_t since = server.hasArg("since") ? strtoul(server.arg("since").c_str(), nullptr, 10) : 0;
-  cors();
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  server.send(200, "application/json", "");
+  uint32_t since = queryNum("since", 0);
+  int left = clServing ? 500 : HIST_MAX;         // over the internet in pieces, to go easy on memory
+  bool more = false;
+  streamBegin();
   String buf;
   buf.reserve(1400);
   buf = "{\"step\":" + String(HIST_STEP_S) + ",\"now\":" + String((uint32_t)time(nullptr)) +
@@ -1357,11 +1656,12 @@ void handleHistory() {
   for (int i = 0; i < histCount; i++) {
     const HistPoint &p = hist[(histHead - histCount + i + HIST_MAX) % HIST_MAX];
     if (p.t < since) continue;
+    if (left-- <= 0) { more = true; break; }
     if (!first) buf += ',';
     first = false;
     buf += '['; buf += String(p.t); buf += ','; buf += String(p.distMm); buf += ','; buf += String(p.flags); buf += ',';
     buf += String(p.dist2Mm); buf += ']';
-    if (buf.length() > 1200) { server.sendContent(buf); buf = ""; }
+    if (buf.length() > 1200) { streamPart(buf); buf = ""; }
   }
   buf += "],\"events\":[";
   first = true;
@@ -1371,12 +1671,35 @@ void handleHistory() {
     if (!first) buf += ',';
     first = false;
     buf += '['; buf += String(e.t); buf += ','; buf += String(e.on); buf += ','; buf += String(e.src); buf += ']';
-    if (buf.length() > 1200) { server.sendContent(buf); buf = ""; }
+    if (buf.length() > 1200) { streamPart(buf); buf = ""; }
   }
-  buf += "]}";
-  server.sendContent(buf);
-  server.sendContent("");                        // end of the streamed reply
+  buf += "],\"more\":"; buf += more ? "true}" : "false}";
+  streamPart(buf);
+  streamEnd();
 }
+
+// ======================= WHAT THE APP CAN ASK =======================
+// true = also over the internet link. Readings and keys are only ever taken on the home network.
+const ApiRoute ROUTES[] = {
+  { "/api/hello",          HTTP_GET,  handleHello,         true  },
+  { "/api/status",         HTTP_GET,  handleStatus,        true  },
+  { "/api/pump/start",     HTTP_POST, handleStart,         true  },
+  { "/api/pump/stop",      HTTP_POST, handleStop,          true  },
+  { "/api/pump/assume",    HTTP_POST, handleAssume,        true  },
+  { "/api/auto",           HTTP_POST, handleAuto,          true  },
+  { "/api/alarm/clear",    HTTP_POST, handleClearAlarm,    true  },
+  { "/api/servo/test-off", HTTP_POST, handleTestOff,       true  },
+  { "/api/settings",       HTTP_GET,  handleGetSettings,   true  },
+  { "/api/settings",       HTTP_POST, handlePostSettings,  true  },
+  { "/api/settings/reset", HTTP_POST, handleResetSettings, true  },
+  { "/api/log",            HTTP_GET,  handleLog,           true  },
+  { "/api/history",        HTTP_GET,  handleHistory,       true  },
+  { "/api/sensor",         HTTP_POST, handleSensorPost,    false },
+  { "/api/backfill",       HTTP_POST, handleBackfill,      false },
+  { "/api/cloud",          HTTP_GET,  handleGetCloud,      false },
+  { "/api/cloud",          HTTP_POST, handlePostCloud,     false },
+};
+const int ROUTE_COUNT = sizeof(ROUTES) / sizeof(ROUTES[0]);
 
 // ======================= WIFI =======================
 void connectWifi() {
@@ -1418,26 +1741,13 @@ void setup() {
 
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
 
-  server.on("/api/hello",          HTTP_GET,  handleHello);
-  server.on("/api/status",         HTTP_GET,  handleStatus);
-  server.on("/api/sensor",         HTTP_POST, handleSensorPost);
-  server.on("/api/pump/start",     HTTP_POST, handleStart);
-  server.on("/api/pump/stop",      HTTP_POST, handleStop);
-  server.on("/api/pump/assume",    HTTP_POST, handleAssume);
-  server.on("/api/auto",           HTTP_POST, handleAuto);
-  server.on("/api/alarm/clear",    HTTP_POST, handleClearAlarm);
-  server.on("/api/servo/test-off", HTTP_POST, handleTestOff);
-  server.on("/api/settings",       HTTP_GET,  handleGetSettings);
-  server.on("/api/settings",       HTTP_POST, handlePostSettings);
-  server.on("/api/settings/reset", HTTP_POST, handleResetSettings);
-  server.on("/api/log",            HTTP_GET,  handleLog);
-  server.on("/api/history",        HTTP_GET,  handleHistory);
-  server.on("/api/backfill",       HTTP_POST, handleBackfill);
+  for (int i = 0; i < ROUTE_COUNT; i++) server.on(ROUTES[i].path, ROUTES[i].method, ROUTES[i].fn);
   server.onNotFound(handleNotFound);
   server.begin();
 
   addLog("Controller started (fw %s)", FW_VERSION);
   loadHistory();
+  loadCloud();
   soundBoot();
   // We can't know the starter's real state after a reboot; press OFF once to be sure.
   pumpReason = "startup safety";
@@ -1446,6 +1756,7 @@ void setup() {
 
 void loop() {
   server.handleClient();
+  cloudServe();
   serviceServo();
 
   static unsigned long lastLogic = 0;
@@ -1455,6 +1766,15 @@ void loop() {
   // (never in the middle of a servo press or a tune)
   if ((histSaveSoon || millis() - lastHistSaveMs >= 600000UL) && !servoBusy() && melody == nullptr) {
     lastHistSaveMs = millis(); histSaveSoon = false; saveHistory();
+  }
+
+  static int shownCloud = CLOUD_OFF;
+  int cloudNow = clState.load();
+  if (cloudNow != shownCloud) {
+    if (cloudNow == CLOUD_UP) addLog("Internet link is up");
+    else if (cloudNow == CLOUD_BAD_KEY) addLog("Internet link refused: wrong key");
+    else if (shownCloud == CLOUD_UP) addLog(cloudNow == CLOUD_OFF ? "Internet link switched off" : "Internet link lost, retrying");
+    shownCloud = cloudNow;
   }
 
   // LED: solid = pump on, blinking = alarm, off = idle

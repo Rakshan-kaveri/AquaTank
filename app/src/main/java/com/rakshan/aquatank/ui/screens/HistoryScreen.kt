@@ -87,7 +87,7 @@ private val timeFmt = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US)
 fun HistoryScreen(state: UiState, vm: MainViewModel, tank: Int, onTank: (Int) -> Unit) {
     var showLogs by rememberSaveable { mutableStateOf(false) }
     // fetch new points when the screen opens (throttled inside the view model)
-    LaunchedEffect(state.deviceOnline) { if (state.deviceOnline) vm.syncHistory() }
+    LaunchedEffect(state.levelsLive) { if (state.levelsLive) vm.syncHistory() }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -98,7 +98,7 @@ fun HistoryScreen(state: UiState, vm: MainViewModel, tank: Int, onTank: (Int) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Graphs", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (state.historyLoading) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
-                else IconButton(onClick = { vm.syncHistory(force = true) }, enabled = state.deviceOnline) {
+                else IconButton(onClick = { vm.syncHistory(force = true) }, enabled = state.levelsLive) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh graphs")
                 }
             }
@@ -287,7 +287,7 @@ private fun TankGraphs(state: UiState, tank: Int) {
                 tank == 1 && cfg2 == null -> "${state.settings.tank2Name} isn't set up yet. Enter its size in Settings."
                 state.historyLoading -> "Loading the history from the controller…"
                 state.historyError != null -> state.historyError
-                !state.deviceOnline -> "Connect to the controller to load its history."
+                !state.levelsLive -> "Connect to the controller to load its history."
                 else -> "No history yet. A point is added every 5 minutes."
             }
         )

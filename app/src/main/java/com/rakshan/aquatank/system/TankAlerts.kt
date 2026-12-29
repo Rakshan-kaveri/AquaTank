@@ -7,8 +7,8 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import com.rakshan.aquatank.data.AppSettings
+import com.rakshan.aquatank.data.Connector
 import com.rakshan.aquatank.data.DeviceStatus
-import com.rakshan.aquatank.data.HttpPumpDevice
 import com.rakshan.aquatank.data.NetworkMonitor
 import com.rakshan.aquatank.data.SensorState
 import com.rakshan.aquatank.data.SettingsStore
@@ -48,7 +48,7 @@ object TankAlerts {
             TankAlert("${s.tank1Name} running low", "Water is ${d1?.roundToInt()} cm below the sensor.")
         }
         val alarm = st.alarm ?: ""
-        if (alarm != prefs.getString("alarm", "")) {
+        if (!st.fromRoof && alarm != prefs.getString("alarm", "")) {
             if (alarm.isNotBlank()) out += TankAlert("Pump alarm", alarm)
             edit.putString("alarm", alarm)
         }
@@ -105,20 +105,14 @@ class TankCheckJob : JobService() {
 
     private suspend fun check(ctx: Context) {
         val s = SettingsStore(ctx).flow.first()
-        if (!s.alertsEnabled || !s.backgroundCheck || s.demoMode || s.deviceIp.isBlank()) return
+        if (!s.alertsEnabled || !s.backgroundCheck || s.demoMode || !s.configured) return
         val net = NetworkMonitor(ctx).snapshot()
         if (!net.connected) return
-        val dev = HttpPumpDevice(s.deviceIp)
-        val home = net.homeSubnetFor(dev.host)
-        val tries = listOfNotNull(
-            home?.let { HttpPumpDevice.Transport(it.network, 3000, 4000) },
-            HttpPumpDevice.Transport(null, 6000, 8000),
-        )
-        // The controller may simply be switched off for the night: then there is nothing to report.
-        val t = tries.firstOrNull { dev.hello(it) } ?: return
-        dev.transport = t
+        // Either board will do: with the ground board off for the night, the roof board still knows both levels.
+        // If both are off there is nothing to report.
+        val found = Connector(s, net).connect() as? Connector.Result.Found ?: return
         Notifier.createChannels(ctx)
-        TankAlerts.check(ctx, dev.status(), s).forEach { Notifier.show(ctx, Notifier.CH_ALERTS, it.title, it.text) }
+        TankAlerts.check(ctx, found.link.dev.status(), s).forEach { Notifier.show(ctx, Notifier.CH_ALERTS, it.title, it.text) }
     }
 
     companion object {
@@ -126,7 +120,7 @@ class TankCheckJob : JobService() {
 
         fun sync(ctx: Context, s: AppSettings) {
             val js = ctx.getSystemService(JobScheduler::class.java) ?: return
-            val want = s.alertsEnabled && s.backgroundCheck && !s.demoMode && s.deviceIp.isNotBlank()
+            val want = s.alertsEnabled && s.backgroundCheck && !s.demoMode && s.configured
             val have = js.getPendingJob(JOB_ID) != null
             if (want && !have) {
                 js.schedule(
