@@ -104,7 +104,7 @@ Sensor ECHO ──[1k]──┬── ESP32 D18
 
 ### Tank 2 sensor (same board)
 
-![Tank 2 wiring](2-tanks/tank-2-sensor-wiring.png)
+![Tank 2 wiring](2-tanks/roof-wiring.png)
 
 ```
 Sensor 2 VCC  ── ESP32 VN          Sensor 2 GND ── ESP32 GND

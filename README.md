@@ -118,7 +118,7 @@ Mount the sensor pointing straight down, **at least 25 cm above the full line** 
 
 ### 2 tanks: add a second sensor
 
-<p align="center"><img src="docs/2-tanks/tank-2-sensor-wiring.png" alt="Tank 2 sensor wiring" width="100%"></p>
+<p align="center"><img src="docs/2-tanks/roof-wiring.png" alt="Roof wiring, both tank sensors" width="100%"></p>
 
 | JSN-SR04T #2 | ESP32-DEVKIT-UE |
 |---|---|

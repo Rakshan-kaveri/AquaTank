@@ -50,7 +50,7 @@
   <rect x="14" y="14" width="1572" height="1102" rx="22" fill="none" stroke="#1e2a44" stroke-width="1.5"/>
   
   <text x="56" y="70" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="34" font-weight="800" fill="url(#title)" letter-spacing="1">GROUND FLOOR · PUMP CONTROLLER</text>
-  <text x="58" y="102" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="17" fill="#8a9bb8">ESP32 + 2× MG90S servos pressing the pump starter · active buzzer · 12 V supply</text>
+  <text x="58" y="102" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="17" fill="#8a9bb8">ESP32 + 2× MG90S servos pressing the pump starter · passive buzzer · 12 V supply</text>
   <rect x="48" y="154" width="150" height="92" rx="16" fill="#111827" fill-opacity="0.88" stroke="#1e2a44" stroke-width="1.5" filter="url(#shadow)"/>
 <text x="123" y="191" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="20" font-weight="800" fill="#fbbf24" text-anchor="middle" >12 V DC</text>
 <text x="123" y="218" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="15.3" font-weight="500" fill="#8a9bb8" text-anchor="middle" >0.5 A adapter</text>
@@ -148,7 +148,7 @@
 <circle cx="1200" cy="326" r="4" fill="#ef4444" filter="url(#glow)"/>
 <path d="M1240 256 V319 A7 7 0 0 1 1240 333 V346" fill="none" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <circle cx="1240" cy="346" r="4" fill="#94a3b8" filter="url(#glow)"/>
-<path d="M1290 256 V360 H1105 V374" fill="none" stroke="#4ade80" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
+<path d="M1290 256 V353 H1105 V374" fill="none" stroke="#4ade80" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"  filter="url(#glow)"/>
 <text x="1342" y="282" font-family="Inter, 'Inter Display', 'DejaVu Sans', sans-serif" font-size="13.0" font-weight="600" fill="#55657f" text-anchor="start" >NC: not connected</text>
 <rect x="900" y="360" width="545" height="260" rx="14" fill="url(#pcb)" stroke="#334155" stroke-width="2" filter="url(#shadow)"/>
 <rect x="888" y="468" width="28" height="44" rx="6" fill="#9ca3af"/>
