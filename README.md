@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v2.0.apk"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
+  <a href="https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v2.1.apk"><img src="https://img.shields.io/badge/Download-APK-22d3ee?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a>
   <img src="https://img.shields.io/badge/ESP32-×2-3b82f6?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32 x2">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-a78bfa?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Compose">
   <img src="https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge" alt="MIT">
@@ -19,6 +19,8 @@ AquaTank measures the water from the roof, decides on its own when to pump, and 
 - 📡 **Roof sensor node:** ESP32-DEVKIT-UE + two waterproof ultrasonic sensors, one per tank, each measuring every 100 ms.
 - 🪣 **Second tank:** level, litres, in/out flow and alerts. Display only: nothing ever switches a pump because of it.
 - 🌙 **No gaps at night:** when the ground board is switched off, the roof board remembers the last 12 hours and hands them over in the morning.
+- 🔋 **Levels without the ground board:** it shares a power point with the pump, so it can be off. The app then reads both tanks straight from the roof board, even with the home WiFi off.
+- 🌍 **From anywhere:** through Tailscale, or directly over the internet with a small server on any VM. No open port at home.
 - 🧠 **Ground-floor controller:** ESP32 that decides, presses the ON/OFF buttons with two MG90S servos, and plays a tune.
 - 📱 **AquaTank app:** Kotlin + Jetpack Compose, with a live animated tank, overflow guards, schedules, history and alarms.
 - 🛡️ **Safety first:** nothing switches on a single reading. Every decision has a confirmation window, and the pump stops if anything looks wrong.
@@ -31,11 +33,13 @@ Both versions are kept in this repo. The ground-floor wiring and the pump rules 
 
 | | **1 tank** (original) | **2 tanks** (latest) |
 |---|---|---|
-| ESP32 code | [`firmware/1-tank`](firmware/1-tank) (ground 1.4) | [`firmware/2-tanks`](firmware/2-tanks) (2.0) |
-| App | [`AquaTank-v1.2.apk`](apk/AquaTank-v1.2.apk) · [source](app-1-tank) | [`AquaTank-v2.0.apk`](apk/AquaTank-v2.0.apk) · [source](app) |
+| ESP32 code | [`firmware/1-tank`](firmware/1-tank) (ground 1.4) | [`firmware/2-tanks`](firmware/2-tanks) (2.1) |
+| App | [`AquaTank-v1.2.apk`](apk/AquaTank-v1.2.apk) · [source](app-1-tank) | [`AquaTank-v2.1.apk`](apk/AquaTank-v2.1.apk) · [source](app) |
 | Images | [`docs/1-tank`](docs/1-tank) | [`docs/2-tanks`](docs/2-tanks) |
 | Sensors on the roof ESP32 | 1 (D5, D18) | 2 (D5, D18 and D19, D21) |
 | Graph while the ground board is off | Gap | Filled in, up to 12 hours |
+| Levels in the app while the ground board is off | No | Yes, live from the roof board |
+| Use it from anywhere | Tailscale | Tailscale or your own server |
 
 Use the same version on both ESP32s and the phone. The 2-tank version also works with only one sensor connected.
 
@@ -54,7 +58,7 @@ Use the same version on both ESP32s and the phone. The 2-tank version also works
 1. The **sensor node** pings the water surface 15 times, throws away outliers and sends the distance to the controller every 2 s. Tank 2 has its own sensor on the same board; the two take turns, so they never hear each other.
 2. The **controller** decides. It starts the pump when the water drops to **110 cm** below the sensor (held for 30 s) and stops it at **40 cm** (held for 5 s).
 3. A **servo presses the starter's ON or OFF button**: one servo at a time, 120° rest → 17° press → back, then it goes limp.
-4. The **app** talks to the controller over home WiFi. You can watch the level, start or stop the pump, and change every limit.
+4. The **app** talks to the controller over home WiFi, Tailscale or the internet, and to the roof board when the controller is off. You can watch the level, start or stop the pump, and change every limit.
 
 ---
 
@@ -136,7 +140,7 @@ The roof board averages both levels every 5 minutes and keeps the last **12 hour
 
 ## 📱 The app
 
-### 2 tanks (v2.0)
+### 2 tanks (v2.1)
 
 <p align="center">
   <img src="docs/2-tanks/screenshots/01-home.png" width="19%" alt="Home with both tanks">
@@ -144,6 +148,11 @@ The roof board averages both levels every 5 minutes and keeps the last **12 hour
   <img src="docs/2-tanks/screenshots/03-tank2-graph.png" width="19%" alt="Tank 2 level graph">
   <img src="docs/2-tanks/screenshots/04-in-out.png" width="19%" alt="Water in and out">
   <img src="docs/2-tanks/screenshots/05-tank2-setup.png" width="19%" alt="Tank 2 setup">
+</p>
+<p align="center">
+  <img src="docs/2-tanks/screenshots/06-ground-off.png" width="24%" alt="Ground controller off, levels live from the roof board">
+  <img src="docs/2-tanks/screenshots/07-wifi-off.png" width="24%" alt="Home WiFi off, last reading and the roof hotspot button">
+  <img src="docs/2-tanks/screenshots/08-internet.png" width="24%" alt="Internet access in Settings">
 </p>
 
 ### 1 tank (v1.2)
@@ -175,7 +184,49 @@ The roof board averages both levels every 5 minutes and keeps the last **12 hour
 - **Water level history:** the ground controller records both levels every 5 minutes for 7 days (saved to flash), plus every pump ON/OFF and who did it. The app's Graphs tab draws it over 24 h / 3 days / 7 days / 30 days, shades pump runs by source (App, Auto, Schedule, Hand start…), highlights water from another pipe, and totals litres from the pump vs the other pipe.
 - **Other pipe vs hand start:** while the pump is OFF, rises up to a set level (default 93%) are treated as another water source; a rise past it means the pump was started by hand, so the controller tracks it and stops it at full.
 - **Overflow guard:** if someone starts the pump by hand and the water passes the full mark while still rising, the controller presses OFF once (and raises an alarm if the level keeps climbing).
-- **Use it from anywhere:** on the home WiFi it talks to the controller directly; away from home it goes through [Tailscale](https://tailscale.com) automatically. No port forwarding, nothing on the ESP32s changes.
+- **Use it from anywhere:** the app picks the best way in by itself: home WiFi, then [Tailscale](https://tailscale.com), then your own server on the internet. No port forwarding.
+
+### 🔀 Which way the app takes
+
+```mermaid
+flowchart LR
+  App["📱 AquaTank app"]
+  Relay["☁️ Your server<br/>(server/ folder)"]
+  Ground["🧠 Ground ESP32<br/>pump + both levels"]
+  Roof["📡 Roof ESP32<br/>both levels, 24/7 power"]
+  App -- "home WiFi or Tailscale" --> Ground
+  App -- "ground board off" --> Roof
+  App -- "home WiFi off: the roof board's own hotspot" --> Roof
+  App -- "HTTPS" --> Relay
+  Ground -. "calls out over HTTPS" .-> Relay
+  Roof -. "calls out over HTTPS" .-> Relay
+```
+
+| Situation | What the app shows |
+|---|---|
+| Everything on | Levels, graphs and pump control |
+| Ground board off (no power at the pump) | Live levels, litres, flow and graph from the roof board. Pump control is greyed out |
+| Home WiFi off too, near the tanks | The same, after tapping **Connect** to join the roof board's own hotspot |
+| Home WiFi off too, away from home | The last reading and how old it is (with the internet server) |
+
+The roof board opens its password-protected hotspot one minute after the home WiFi disappears and closes it when the WiFi is back. Open the app **once at home while both boards are on**: it then learns the roof board's address and hotspot password by itself. On Android 9 and older, join the hotspot in the phone's WiFi settings.
+
+### 🌐 Internet access with your own server
+
+A small relay runs on any Debian/Ubuntu VM. Both ESP32s call out to it over HTTPS and wait for work, so the home router needs no open port and no public IP.
+
+```bash
+git clone https://github.com/Rakshan-kaveri/AquaTank.git
+cd AquaTank/server
+sudo bash install.sh
+```
+
+It prints a **pairing code**. On the home WiFi, paste it in the app under **Settings → Connection → Internet access**; the app hands both boards their keys. Options (own address, Cloudflare Tunnel, new key, removal) are in [`server/README.md`](server/README.md).
+
+- The key that gives commands is only on your phone and your server. The ESP32s get a different one that can't give commands.
+- A command is never stored. If the ESP32 can't take it right now it is refused, and one that arrives more than 15 s late is ignored (only a stop still counts).
+- Auto-stop, overflow guard and run limits stay on the ESP32 and work without internet.
+- WiFi details, keys and sensor readings can only be changed on the home network.
 
 ### 🌍 Remote access with Tailscale
 
@@ -188,7 +239,7 @@ The ESP32s can't run Tailscale, so an always-on device at home (PC, old phone or
 
 An exit node on its own isn't enough: it only carries internet traffic, not traffic to devices on the home LAN. The app shows how it's connected (*Home WiFi* or *Remote · Tailscale*) and says exactly what's missing when it can't reach home.
 
-**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v2.0.apk)** (Android 8.0+), or build it yourself in Android Studio.
+**[⬇️ Download the APK](https://github.com/Rakshan-kaveri/AquaTank/raw/main/apk/AquaTank-v2.1.apk)** (Android 8.0+), or build it yourself in Android Studio.
 
 ---
 
@@ -215,7 +266,7 @@ cp secrets.example.h secrets.h   # then put your WiFi name/password in secrets.h
 
 ### 2. App
 
-Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v2.0.apk`](apk/AquaTank-v2.0.apk).
+Open the project in Android Studio → **Build → Build APK(s)**, or grab the ready-made APK from [`apk/AquaTank-v2.1.apk`](apk/AquaTank-v2.1.apk).
 Want to build the 1-tank app instead? Its source is in `app-1-tank`: swap that folder in for `app` and build.
 In the app: Settings → turn off **Demo mode** → **Find controller automatically**.
 
@@ -236,6 +287,9 @@ In the app: Settings → turn off **Demo mode** → **Find controller automatica
 | `GET` | `/api/history?since=t` | Both levels every 5 minutes for 7 days, plus pump ON/OFF |
 | `POST` | `/api/sensor` | Used by the roof board every 2 s (both tanks) |
 | `POST` | `/api/backfill` | Used by the roof board to hand over missed points |
+| `GET/POST` | `/api/cloud` | Internet server address and key (home network only) |
+
+The roof board answers `/api/hello`, `/api/status`, `/api/history` and `/api/cloud` in the same format, plus `/api/ap` for its hotspot (home network only).
 
 ---
 
@@ -247,14 +301,15 @@ firmware/
   2-tanks/                   latest ESP32 code, two sensors + 12-hour memory
     pump_controller_ground/  ground ESP32: logic, servos, buzzer, REST API
     tank_sensor_3rd_floor/   roof ESP32: ultrasonic sensors → controller
-app/                         Android app 2.0, two tanks (Kotlin, Jetpack Compose, Material 3)
+server/                      relay for internet access (Python, one file) + installer
+app/                         Android app 2.1, two tanks (Kotlin, Jetpack Compose, Material 3)
 app-1-tank/                  source of app 1.2, one tank
 docs/
   1-tank/                    diagrams and screenshots, one tank
   2-tanks/                   diagrams and screenshots, two tanks
   diagrams/                  ground-floor wiring and pump logic (same for both)
   WIRING.md                  detailed wiring notes
-apk/                         ready-to-install Android APKs, v1.2 and v2.0
+apk/                         ready-to-install Android APKs, v1.2 (1 tank) and v2.1
 ```
 
 ## ⚠️ Safety
